@@ -54,7 +54,6 @@ export const DEFAULT_LOCK_CONFIG: LockConfig = {
   fallbackType: null,
   fallbackPinSalt: null,
   fallbackPinHash: null,
-  webAuthnCredentialId: null,
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   failedAttempts: 0,
   lockedUntil: null,
@@ -72,7 +71,6 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   fallbackType: null,
   fallbackPinSalt: null,
   fallbackPinHash: null,
-  webAuthnCredentialId: null,
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   failedAttempts: 0,
   lockedUntil: null,
@@ -113,10 +111,6 @@ export function getCachedLockConfig(uid: string): LockConfig | null {
         typeof parsed.fallbackPinSalt === "string" ? parsed.fallbackPinSalt : null,
       fallbackPinHash:
         typeof parsed.fallbackPinHash === "string" ? parsed.fallbackPinHash : null,
-      webAuthnCredentialId:
-        typeof parsed.webAuthnCredentialId === "string"
-          ? parsed.webAuthnCredentialId
-          : null,
       idleTimeoutMs:
         typeof parsed.idleTimeoutMs === "number" && parsed.idleTimeoutMs >= 0
           ? parsed.idleTimeoutMs
@@ -204,7 +198,6 @@ export function extractLockConfigFromPrefs(prefs: UserPreferences): LockConfig {
     fallbackType,
     fallbackPinSalt: prefs.fallbackPinSalt,
     fallbackPinHash: prefs.fallbackPinHash,
-    webAuthnCredentialId: prefs.webAuthnCredentialId,
     idleTimeoutMs: prefs.idleTimeoutMs,
     failedAttempts: prefs.failedAttempts,
     lockedUntil: prefs.lockedUntil,
@@ -280,8 +273,6 @@ function normalizePreferences(raw: Record<string, unknown> | undefined): UserPre
     fallbackPinSalt:
       typeof raw.fallbackPinSalt === "string" ? raw.fallbackPinSalt : null,
     fallbackPinHash,
-    webAuthnCredentialId:
-      typeof raw.webAuthnCredentialId === "string" ? raw.webAuthnCredentialId : null,
     idleTimeoutMs:
       typeof raw.idleTimeoutMs === "number" && raw.idleTimeoutMs >= 0
         ? raw.idleTimeoutMs
@@ -602,9 +593,6 @@ export async function saveLockConfig(
   }
   if (patch.fallbackPinHash !== undefined) {
     firestorePatch.fallbackPinHash = patch.fallbackPinHash;
-  }
-  if (patch.webAuthnCredentialId !== undefined) {
-    firestorePatch.webAuthnCredentialId = patch.webAuthnCredentialId;
   }
   if (patch.idleTimeoutMs !== undefined) {
     firestorePatch.idleTimeoutMs = patch.idleTimeoutMs;

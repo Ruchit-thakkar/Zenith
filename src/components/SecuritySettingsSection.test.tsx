@@ -48,7 +48,7 @@ import { ZenithProvider } from "@/components/ZenithProvider";
 import { BIOMETRIC_UNSUPPORTED_MESSAGE } from "@/lib/crypto";
 
 describe("SecuritySettingsSection biometric availability", () => {
-  it("hides biometric setup button and shows inline message when platform authenticator is unavailable", async () => {
+  it("disables Enable Biometrics toggle and shows inline message when platform authenticator is unavailable", async () => {
     Object.defineProperty(window, "isSecureContext", {
       configurable: true,
       value: true,
@@ -70,8 +70,7 @@ describe("SecuritySettingsSection biometric availability", () => {
       expect(screen.getByText(BIOMETRIC_UNSUPPORTED_MESSAGE)).toBeInTheDocument();
     });
 
-    expect(
-      screen.queryByRole("button", { name: /Enable device fingerprint/i })
-    ).not.toBeInTheDocument();
+    const toggle = screen.getByRole("switch", { name: "Enable Biometrics" });
+    expect(toggle).toBeDisabled();
   });
 });

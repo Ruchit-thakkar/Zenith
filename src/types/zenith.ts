@@ -42,7 +42,6 @@ export interface LockConfig {
   fallbackType: "pin" | "pattern" | null;
   fallbackPinSalt: string | null;
   fallbackPinHash: string | null;
-  webAuthnCredentialId: string | null;
   idleTimeoutMs: number;
   failedAttempts: number;
   lockedUntil: number | null;
@@ -59,7 +58,6 @@ export interface UserPreferences extends ZenithSettings {
   fallbackType: "pin" | "pattern" | null;
   fallbackPinSalt: string | null;
   fallbackPinHash: string | null;
-  webAuthnCredentialId: string | null;
   idleTimeoutMs: number;
   failedAttempts: number;
   lockedUntil: number | null;

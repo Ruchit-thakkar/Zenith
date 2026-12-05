@@ -12,12 +12,12 @@ import {
   MAX_FAILED_ATTEMPTS,
   isValidPattern,
   serializePattern,
-  verifyBiometricCredentialSafe,
+  verifyDeviceBiometric,
   verifySecret,
 } from "@/lib/crypto";
 
 export function LockScreen() {
-  const { lockConfig, settings, updateLockConfig, unlockSession } = useZenith();
+  const { user, lockConfig, settings, updateLockConfig, unlockSession } = useZenith();
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
@@ -157,11 +157,11 @@ export function LockScreen() {
   );
 
   const handleBiometricUnlock = useCallback(async () => {
-    if (verifying || !lockConfig.webAuthnCredentialId) return;
+    if (verifying) return;
     setVerifying(true);
     setError(null);
     try {
-      const result = await verifyBiometricCredentialSafe(lockConfig.webAuthnCredentialId);
+      const result = await verifyDeviceBiometric(user?.email ?? "zenith-device-check");
       if (result.verified) {
         unlockSession();
       } else {
@@ -173,7 +173,7 @@ export function LockScreen() {
     } finally {
       setVerifying(false);
     }
-  }, [verifying, lockConfig.webAuthnCredentialId, unlockSession, hasFallback]);
+  }, [verifying, user?.email, unlockSession, hasFallback]);
 
   const showPinPad =
     lockConfig.method === "pin" ||
@@ -247,7 +247,7 @@ export function LockScreen() {
               <span>
                 {showFallback
                   ? "Back to biometric unlock"
-                  : `Use fallback ${fallbackKind === "pattern" ? "pattern" : "PIN"}`}
+                  : `Use Master ${fallbackKind === "pattern" ? "Pattern" : "PIN"}`}
               </span>
             </button>
           )}

@@ -50,14 +50,14 @@ describe("Firestore storage & security cache helpers", () => {
     const cfg = {
       ...DEFAULT_LOCK_CONFIG,
       lockEnabled: true,
+      biometricEnabled: true,
       method: "biometric" as const,
-      webAuthnCredentialId: "cred-url-123",
     };
     setCachedLockConfig("user-1", cfg);
     const loaded = getCachedLockConfig("user-1");
     expect(loaded?.lockEnabled).toBe(true);
+    expect(loaded?.biometricEnabled).toBe(true);
     expect(loaded?.method).toBe("biometric");
-    expect(loaded?.webAuthnCredentialId).toBe("cred-url-123");
 
     clearCachedLockConfig("user-1");
     expect(getCachedLockConfig("user-1")).toBeNull();

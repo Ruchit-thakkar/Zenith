@@ -157,7 +157,7 @@ describe("LockScreen & AppShell privacy gate", () => {
     });
   });
 
-  it("falls back to PIN keypad when WebAuthn throws NotReadableError", async () => {
+  it("falls back to Master PIN keypad when stateless WebAuthn throws NotReadableError", async () => {
     const { salt, hash } = await hashSecret("9012");
     mockState.setInitialPrefs({
       ...DEFAULT_USER_PREFERENCES,
@@ -168,7 +168,6 @@ describe("LockScreen & AppShell privacy gate", () => {
       fallbackType: "pin",
       fallbackPinSalt: salt,
       fallbackPinHash: hash,
-      webAuthnCredentialId: "AQIDBA",
       failedAttempts: 0,
       lockedUntil: null,
     });
@@ -176,7 +175,7 @@ describe("LockScreen & AppShell privacy gate", () => {
     Object.defineProperty(navigator, "credentials", {
       configurable: true,
       value: {
-        get: vi
+        create: vi
           .fn()
           .mockRejectedValue(
             new DOMException("Credential manager error", "NotReadableError")
@@ -198,7 +197,7 @@ describe("LockScreen & AppShell privacy gate", () => {
     fireEvent.click(bioBtn);
 
     expect(
-      await screen.findByText(/Device fingerprint prompt was blocked or unavailable/i)
+      await screen.findByText(/Fingerprint verification canceled or unavailable in this window/i)
     ).toBeInTheDocument();
     expect(screen.getByText("Enter your 4-digit PIN")).toBeInTheDocument();
 

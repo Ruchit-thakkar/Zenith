@@ -4,9 +4,8 @@ import {
   hashSecret,
   isValidPattern,
   isValidPin,
-  registerBiometricCredential,
   serializePattern,
-  verifyBiometricCredentialSafe,
+  verifyDeviceBiometric,
   verifySecret,
 } from "@/lib/crypto";
 
@@ -39,37 +38,39 @@ describe("crypto & lock validation", () => {
     expect(await verifySecret("0-1-4-8", salt, hash)).toBe(false);
   });
 
-  it("uses residentKey discouraged & platform attachment for WebAuthn and handles NotReadableError gracefully", async () => {
+  it("uses stateless Krio-style WebAuthn prompt (requireResidentKey: false, residentKey: discouraged) and handles NotReadableError", async () => {
     const createMock = vi.fn().mockResolvedValue({
       rawId: new Uint8Array([1, 2, 3, 4]).buffer,
     });
-    const getMock = vi
-      .fn()
-      .mockRejectedValue(
-        new DOMException(
-          "An unknown error occurred while talking to the credential manager.",
-          "NotReadableError"
-        )
-      );
+    const getMock = vi.fn();
 
     Object.defineProperty(navigator, "credentials", {
       configurable: true,
       value: { create: createMock, get: getMock },
     });
 
-    const credId = await registerBiometricCredential("user@zenith.app");
-    expect(credId).toBe("AQIDBA");
+    const okRes = await verifyDeviceBiometric("user@zenith.app");
+    expect(okRes.verified).toBe(true);
+    expect(getMock).not.toHaveBeenCalled();
 
     const createArgs = createMock.mock.calls[0][0] as CredentialCreationOptions;
     expect(createArgs.publicKey?.authenticatorSelection).toEqual({
       authenticatorAttachment: "platform",
       residentKey: "discouraged",
+      requireResidentKey: false,
       userVerification: "required",
     });
     expect(createArgs.publicKey?.attestation).toBe("none");
 
-    const verifyRes = await verifyBiometricCredentialSafe(credId);
-    expect(verifyRes.verified).toBe(false);
-    expect(verifyRes.error).toBe(BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE);
+    createMock.mockRejectedValueOnce(
+      new DOMException(
+        "An unknown error occurred while talking to the credential manager.",
+        "NotReadableError"
+      )
+    );
+
+    const failRes = await verifyDeviceBiometric("user@zenith.app");
+    expect(failRes.verified).toBe(false);
+    expect(failRes.error).toBe(BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE);
   });
 });

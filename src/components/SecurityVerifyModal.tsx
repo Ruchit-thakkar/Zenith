@@ -12,7 +12,7 @@ import {
   MAX_FAILED_ATTEMPTS,
   isValidPattern,
   serializePattern,
-  verifyBiometricCredentialSafe,
+  verifyDeviceBiometric,
   verifySecret,
 } from "@/lib/crypto";
 
@@ -31,7 +31,7 @@ export function SecurityVerifyModal({
   onVerified,
   onCancel,
 }: SecurityVerifyModalProps) {
-  const { lockConfig, updateLockConfig } = useZenith();
+  const { user, lockConfig, updateLockConfig } = useZenith();
   const { viewportHeight } = useVisualViewport();
 
   const [pin, setPin] = useState("");
@@ -161,11 +161,11 @@ export function SecurityVerifyModal({
   };
 
   const handleBiometricVerify = async () => {
-    if (verifying || !lockConfig.webAuthnCredentialId) return;
+    if (verifying) return;
     setVerifying(true);
     setError(null);
     try {
-      const result = await verifyBiometricCredentialSafe(lockConfig.webAuthnCredentialId);
+      const result = await verifyDeviceBiometric(user?.email ?? "zenith-device-check");
       if (result.verified) {
         await onVerified();
       } else {
@@ -272,7 +272,7 @@ export function SecurityVerifyModal({
               <span>
                 {showFallback
                   ? "Use biometrics instead"
-                  : `Use fallback ${fallbackKind === "pattern" ? "pattern" : "PIN"}`}
+                  : `Use Master ${fallbackKind === "pattern" ? "Pattern" : "PIN"}`}
               </span>
             </button>
           )}
