@@ -19,7 +19,9 @@ const mockState = vi.hoisted(() => {
       if (!prefs) return;
       prefs = {
         ...prefs,
-        ...(patch.method !== undefined ? { lockType: patch.method, lockEnabled: patch.method !== "none" } : {}),
+        ...(patch.method !== undefined
+          ? { lockType: patch.method, securityType: patch.method, lockEnabled: patch.method !== "none" }
+          : {}),
         ...(patch.lockEnabled !== undefined ? { lockEnabled: patch.lockEnabled } : {}),
         ...(patch.failedAttempts !== undefined ? { failedAttempts: patch.failedAttempts } : {}),
         ...(patch.lockedUntil !== undefined ? { lockedUntil: patch.lockedUntil } : {}),
@@ -30,7 +32,7 @@ const mockState = vi.hoisted(() => {
 });
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/",
+  usePathname: () => "/admin/dashboard",
   useRouter: () => ({ replace: vi.fn() }),
 }));
 
@@ -54,12 +56,23 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    subscribeToPublicApps: (onData: (a: AppRecord[]) => void) => {
+      onData([]);
+      return () => {};
+    },
+    subscribeToPublicAppearance: (onData: (a: { logoVariant: "vector" | "cosmic"; useThirdPartyFavicons: boolean }) => void) => {
+      onData({ logoVariant: "vector", useThirdPartyFavicons: true });
+      return () => {};
+    },
     resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
       workspaceUid: uid,
       primaryEmail: email,
       isBackupSession: false,
     }),
-    subscribeToUserProfile: (_uid: string, onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void) => {
+    subscribeToUserProfile: (
+      _uid: string,
+      onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void
+    ) => {
       onData({ primaryEmail: "user@zenith.app", backupEmail: null, updatedAt: 1000 });
       return () => {};
     },
@@ -88,11 +101,11 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   };
 });
 
-import { AppShell } from "@/components/AppShell";
+import { AdminDashboard } from "@/components/AdminDashboard";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
 
-describe("LockScreen & AppShell privacy gate", () => {
+describe("AdminDashboard LockScreen privacy gate", () => {
   beforeEach(async () => {
     window.localStorage.clear();
     const { salt, hash } = await hashSecret("2580");
@@ -100,6 +113,7 @@ describe("LockScreen & AppShell privacy gate", () => {
       ...DEFAULT_USER_PREFERENCES,
       lockEnabled: true,
       lockType: "pin",
+      securityType: "pin",
       lockSalt: salt,
       lockHash: hash,
       failedAttempts: 0,
@@ -107,12 +121,10 @@ describe("LockScreen & AppShell privacy gate", () => {
     });
   });
 
-  it("hides all app data from the DOM until correct PIN is entered, and locks out after 5 wrong attempts", async () => {
+  it("hides all admin dashboard data from the DOM until correct PIN is entered, and locks out after 5 wrong attempts", async () => {
     render(
       <ZenithProvider>
-        <AppShell>
-          <div>Secret Dashboard</div>
-        </AppShell>
+        <AdminDashboard />
       </ZenithProvider>
     );
 
@@ -135,12 +147,10 @@ describe("LockScreen & AppShell privacy gate", () => {
     expect(screen.getByRole("alert").textContent).toMatch(/Locked/i);
   });
 
-  it("unlocks and renders app shell on correct PIN", async () => {
+  it("unlocks and renders AdminDashboard on correct PIN", async () => {
     render(
       <ZenithProvider>
-        <AppShell>
-          <div>Unlocked Content</div>
-        </AppShell>
+        <AdminDashboard />
       </ZenithProvider>
     );
 
@@ -153,7 +163,8 @@ describe("LockScreen & AppShell privacy gate", () => {
     }
 
     await waitFor(() => {
-      expect(screen.getByText("Unlocked Content")).toBeInTheDocument();
+      expect(screen.getByText("Secret Dashboard")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Add app" })).toBeInTheDocument();
     });
   });
 
@@ -185,9 +196,7 @@ describe("LockScreen & AppShell privacy gate", () => {
 
     render(
       <ZenithProvider>
-        <AppShell>
-          <div>Biometric Fallback Unlocked</div>
-        </AppShell>
+        <AdminDashboard />
       </ZenithProvider>
     );
 
@@ -206,7 +215,7 @@ describe("LockScreen & AppShell privacy gate", () => {
     }
 
     await waitFor(() => {
-      expect(screen.getByText("Biometric Fallback Unlocked")).toBeInTheDocument();
+      expect(screen.getByText("Secret Dashboard")).toBeInTheDocument();
     });
   });
 });

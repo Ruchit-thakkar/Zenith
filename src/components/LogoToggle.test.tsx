@@ -25,7 +25,7 @@ const mockState = vi.hoisted(() => {
 });
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/",
+  usePathname: () => "/admin/dashboard",
   useRouter: () => ({ replace: vi.fn() }),
 }));
 
@@ -49,6 +49,14 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    subscribeToPublicApps: (onData: (a: AppRecord[]) => void) => {
+      onData([]);
+      return () => {};
+    },
+    subscribeToPublicAppearance: (onData: (a: { logoVariant: "vector" | "cosmic"; useThirdPartyFavicons: boolean }) => void) => {
+      onData({ logoVariant: "vector", useThirdPartyFavicons: true });
+      return () => {};
+    },
     resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
       workspaceUid: uid,
       primaryEmail: email,
@@ -75,11 +83,11 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   };
 });
 
-import { AppShell } from "@/components/AppShell";
+import { AdminDashboard } from "@/components/AdminDashboard";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
 
-describe("PWA logo, favicon, apple-touch-icon, and manifest toggle", () => {
+describe("PWA logo, favicon, apple-touch-icon, and manifest toggle in Admin Settings", () => {
   beforeEach(() => {
     mockState.reset(DEFAULT_USER_PREFERENCES);
     document.head
@@ -90,13 +98,12 @@ describe("PWA logo, favicon, apple-touch-icon, and manifest toggle", () => {
   it("toggles between both logos and updates PWA icon, apple-touch-icon, and manifest", async () => {
     render(
       <ZenithProvider>
-        <AppShell>
-          <div>Home Content</div>
-        </AppShell>
+        <AdminDashboard />
       </ZenithProvider>
     );
 
-    const settingsBtn = await screen.findByRole("button", { name: "Open settings" });
+    const settingsButtons = await screen.findAllByRole("button", { name: "Settings" });
+    fireEvent.click(settingsButtons[0]);
 
     await waitFor(() => {
       expect(
@@ -109,8 +116,6 @@ describe("PWA logo, favicon, apple-touch-icon, and manifest toggle", () => {
         document.head.querySelector('link[rel="manifest"]')?.getAttribute("href")
       ).toBe("/manifest-eclipse.json");
     });
-
-    fireEvent.click(settingsBtn);
 
     const cosmicRadio = await screen.findByRole("radio", { name: /Singularity/i });
     fireEvent.click(cosmicRadio);

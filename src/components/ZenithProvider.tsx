@@ -39,9 +39,12 @@ import {
   setCachedLockConfig,
   subscribeToApps,
   subscribeToPreferences,
+  subscribeToPublicAppearance,
+  subscribeToPublicApps,
   subscribeToUserProfile,
   updateApp as dbUpdateApp,
   updateAppIcon,
+  type PublicAppearance,
 } from "@/lib/storage";
 import {
   isSafeHttpUrl,
@@ -81,6 +84,11 @@ interface ZenithContextValue {
   removeBackupEmailAddress: () => Promise<void>;
   logout: () => Promise<void>;
 
+  // Public Directory Read-Only State
+  publicApps: AppRecord[];
+  publicAppsLoading: boolean;
+  publicAppearance: PublicAppearance;
+
   // App Security Gate
   isLocked: boolean;
   lockConfig: LockConfig;
@@ -97,14 +105,7 @@ interface ZenithContextValue {
   toggleLogoVariant: () => void;
   updateSettings: (patch: Partial<ZenithSettings>) => void;
 
-  // Unified Search & Settings Drawer
-  searchQuery: string;
-  setSearchQuery: (q: string) => void;
-  settingsOpen: boolean;
-  openSettings: () => void;
-  closeSettings: () => void;
-
-  // Apps
+  // Admin Apps
   apps: AppRecord[];
   appsLoading: boolean;
   createApp: (draft: AppDraft) => Promise<AppRecord>;
@@ -162,7 +163,9 @@ function applyFaviconToDocument(variant: LogoVariant) {
   if (typeof document === "undefined") return;
   const asset = LOGO_ASSETS[variant] ?? LOGO_ASSETS.vector;
 
-  const existingIcons = document.querySelectorAll<HTMLLinkElement>('link[rel*="icon"]:not([rel="apple-touch-icon"])');
+  const existingIcons = document.querySelectorAll<HTMLLinkElement>(
+    'link[rel*="icon"]:not([rel="apple-touch-icon"])'
+  );
   if (existingIcons.length === 0) {
     const link = document.createElement("link");
     link.rel = "icon";
@@ -204,6 +207,13 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
   const [isBackupSession, setIsBackupSession] = useState(false);
   const [backupEmail, setBackupEmail] = useState<string | null>(null);
 
+  const [publicApps, setPublicApps] = useState<AppRecord[]>([]);
+  const [publicAppsLoading, setPublicAppsLoading] = useState(true);
+  const [publicAppearance, setPublicAppearance] = useState<PublicAppearance>({
+    logoVariant: DEFAULT_SETTINGS.logoVariant,
+    useThirdPartyFavicons: DEFAULT_SETTINGS.useThirdPartyFavicons,
+  });
+
   const [settings, setSettings] = useState<ZenithSettings>(DEFAULT_SETTINGS);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
   const [lockConfig, setLockConfig] = useState<LockConfig>(DEFAULT_LOCK_CONFIG);
@@ -211,8 +221,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [modalState, setModalState] = useState<ModalState>({
     open: false,
     editingApp: null,
@@ -250,10 +258,44 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     setMounted(true);
   }, []);
 
-  // Subscribe to Firebase Auth state and resolve primary workspace (including backup emails)
+  // Subscribe to public read-only directory apps & appearance
+  useEffect(() => {
+    if (!mounted) return;
+    let unsubApps: (() => void) | undefined;
+    let unsubAppearance: (() => void) | undefined;
+
+    try {
+      unsubApps = subscribeToPublicApps(
+        (records) => {
+          setPublicApps(records);
+          setPublicAppsLoading(false);
+        },
+        () => {
+          setPublicAppsLoading(false);
+        }
+      );
+
+      unsubAppearance = subscribeToPublicAppearance((appearance) => {
+        setPublicAppearance(appearance);
+        if (!user) {
+          applyFaviconToDocument(appearance.logoVariant);
+        }
+      });
+    } catch {
+      setPublicAppsLoading(false);
+    }
+
+    return () => {
+      unsubApps?.();
+      unsubAppearance?.();
+    };
+  }, [mounted, user]);
+
+  // Subscribe to Firebase Auth state and resolve primary workspace
   useEffect(() => {
     if (!auth) {
       setAuthReady(true);
+      setAppsLoading(false);
       return;
     }
 
@@ -276,15 +318,8 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
         setBackupEmail(null);
         setApps([]);
         setAppsLoading(false);
-        setSettings(DEFAULT_SETTINGS);
         setLockConfig(DEFAULT_LOCK_CONFIG);
         setIsLocked(false);
-        setSearchQuery("");
-        setSettingsOpen(false);
-        const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
-        setResolvedTheme(resolved);
-        applyThemeToDocument(DEFAULT_SETTINGS.theme, resolved);
-        applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
         setAuthReady(true);
         return;
       }
@@ -326,7 +361,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Real-time Firestore subscriptions bound to resolved workspaceUid
+  // Real-time Firestore subscriptions bound to resolved workspaceUid (admin only)
   useEffect(() => {
     if (!user || !workspaceUid) return;
     setAppsLoading(true);
@@ -395,7 +430,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener("change", onChange);
   }, [mounted, settings.theme]);
 
-  // Visibility change lock check
+  // Visibility change lock check (applies only when authenticated admin)
   useEffect(() => {
     if (!mounted || typeof document === "undefined") return;
 
@@ -410,7 +445,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
         if (hiddenAt !== null && Date.now() - hiddenAt >= currentLock.idleTimeoutMs) {
           setIsLocked(true);
           setModalState({ open: false, editingApp: null });
-          setSettingsOpen(false);
         }
       }
     };
@@ -424,7 +458,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       clearCachedLockConfig(workspaceUid);
     }
     setModalState({ open: false, editingApp: null });
-    setSettingsOpen(false);
     if (auth) {
       await signOut(auth);
     }
@@ -514,7 +547,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     if (lockConfig.lockEnabled && lockConfig.method !== "none") {
       setIsLocked(true);
       setModalState({ open: false, editingApp: null });
-      setSettingsOpen(false);
     }
   }, [lockConfig.lockEnabled, lockConfig.method]);
 
@@ -728,14 +760,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     setModalState({ open: false, editingApp: null });
   }, []);
 
-  const openSettings = useCallback(() => {
-    setSettingsOpen(true);
-  }, []);
-
-  const closeSettings = useCallback(() => {
-    setSettingsOpen(false);
-  }, []);
-
   const visibleApps = useMemo(() => (isLocked ? [] : apps), [isLocked, apps]);
 
   const value = useMemo<ZenithContextValue>(
@@ -751,6 +775,9 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       saveBackupEmailAddress,
       removeBackupEmailAddress,
       logout,
+      publicApps,
+      publicAppsLoading,
+      publicAppearance,
       isLocked,
       lockConfig,
       unlockSession,
@@ -763,11 +790,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
-      searchQuery,
-      setSearchQuery,
-      settingsOpen,
-      openSettings,
-      closeSettings,
       apps: visibleApps,
       appsLoading,
       createApp,
@@ -799,6 +821,9 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       saveBackupEmailAddress,
       removeBackupEmailAddress,
       logout,
+      publicApps,
+      publicAppsLoading,
+      publicAppearance,
       isLocked,
       lockConfig,
       unlockSession,
@@ -811,10 +836,6 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
-      searchQuery,
-      settingsOpen,
-      openSettings,
-      closeSettings,
       visibleApps,
       appsLoading,
       createApp,

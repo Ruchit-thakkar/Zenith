@@ -18,7 +18,6 @@ vi.mock("@/lib/firebase", () => ({
 }));
 
 vi.mock("firebase/auth", () => ({
-  createUserWithEmailAndPassword: vi.fn().mockResolvedValue({}),
   signInWithEmailAndPassword: vi.fn().mockResolvedValue({}),
   signInWithPopup: (...args: unknown[]) => mockSignInWithPopup(...args),
   signInWithRedirect: (...args: unknown[]) => mockSignInWithRedirect(...args),
@@ -26,7 +25,7 @@ vi.mock("firebase/auth", () => ({
 
 import { AuthScreen, mapFirebaseAuthError } from "@/components/AuthScreen";
 
-describe("AuthScreen & error mapping", () => {
+describe("Admin AuthScreen (login only) & error mapping", () => {
   beforeEach(() => {
     mockReplace.mockReset();
     mockSignInWithPopup.mockReset();
@@ -42,20 +41,25 @@ describe("AuthScreen & error mapping", () => {
     );
   });
 
-  it("switches between Sign in and Register modes and validates inputs", () => {
-    render(<AuthScreen initialMode="login" />);
+  it("renders login-only controls without registration or sign-up links", () => {
+    render(<AuthScreen />);
 
+    expect(screen.getByRole("heading", { name: "Zenith Admin" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Confirm password")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to public directory" })).toHaveAttribute(
+      "href",
+      "/"
+    );
 
-    fireEvent.click(screen.getByRole("tab", { name: "Register" }));
-    expect(mockReplace).toHaveBeenCalledWith("/register");
-    expect(screen.getByLabelText("Confirm password")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Register/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Create account/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/Confirm password/i)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Email"), {
       target: { value: "invalid-email" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Enter a valid email address.");
   });
 
@@ -63,7 +67,7 @@ describe("AuthScreen & error mapping", () => {
     mockSignInWithPopup.mockRejectedValueOnce({ code: "auth/popup-blocked" });
     mockSignInWithRedirect.mockResolvedValueOnce(undefined);
 
-    render(<AuthScreen initialMode="login" />);
+    render(<AuthScreen />);
     fireEvent.click(screen.getByRole("button", { name: "Continue with Google" }));
 
     await waitFor(() => {
@@ -74,7 +78,7 @@ describe("AuthScreen & error mapping", () => {
   it("resets loading state and shows actionable message when popup closes", async () => {
     mockSignInWithPopup.mockRejectedValueOnce({ code: "auth/popup-closed-by-user" });
 
-    render(<AuthScreen initialMode="login" />);
+    render(<AuthScreen />);
     const googleBtn = screen.getByRole("button", { name: "Continue with Google" });
     fireEvent.click(googleBtn);
 

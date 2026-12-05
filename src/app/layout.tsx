@@ -1,13 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
-import { AppShell } from "@/components/AppShell";
 import { ServiceWorkerManager } from "@/components/ServiceWorkerManager";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Zenith",
-  description: "A minimalist, clutter-free personal web-app launcher.",
+  description: "A minimalist, clutter-free web-app directory and launcher.",
   manifest: "/manifest-eclipse.json",
   appleWebApp: {
     capable: true,
@@ -44,7 +43,7 @@ export default async function RootLayout({
     <html lang="en" suppressHydrationWarning>
       <body>
         <ZenithProvider>
-          <AppShell>{children}</AppShell>
+          {children}
           <ServiceWorkerManager />
         </ZenithProvider>
       </body>

@@ -79,6 +79,14 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    subscribeToPublicApps: (onData: (a: AppRecord[]) => void) => {
+      onData([]);
+      return () => {};
+    },
+    subscribeToPublicAppearance: (onData: (a: { logoVariant: "vector" | "cosmic"; useThirdPartyFavicons: boolean }) => void) => {
+      onData({ logoVariant: "vector", useThirdPartyFavicons: true });
+      return () => {};
+    },
     resolveWorkspaceForUser: async () => mockState.getWorkspaceInfo(),
     subscribeToUserProfile: (_uid: string, onData: (p: UserProfile) => void) => {
       mockState.subscribeProfile(onData);
@@ -111,7 +119,7 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   };
 });
 
-import { AppShell } from "@/components/AppShell";
+import { AdminDashboard } from "@/components/AdminDashboard";
 import { BackupEmailSection } from "@/components/BackupEmailSection";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
@@ -200,9 +208,7 @@ describe("BackupEmailSection & multi-email workspace access", () => {
 
     render(
       <ZenithProvider>
-        <AppShell>
-          <div>Primary App</div>
-        </AppShell>
+        <AdminDashboard />
       </ZenithProvider>
     );
 

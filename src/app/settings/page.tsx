@@ -6,12 +6,12 @@ import { useZenith } from "@/components/ZenithProvider";
 
 export default function SettingsRedirectPage() {
   const router = useRouter();
-  const { openSettings } = useZenith();
+  const { authReady, user } = useZenith();
 
   useEffect(() => {
-    openSettings();
-    router.replace("/");
-  }, [openSettings, router]);
+    if (!authReady) return;
+    router.replace(user ? "/admin/dashboard" : "/admin/login");
+  }, [authReady, user, router]);
 
   return null;
 }

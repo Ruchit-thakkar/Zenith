@@ -27,16 +27,27 @@ service cloud.firestore {
       return isPrimaryOwner(userId) || isAuthorizedBackupForUser(userId);
     }
 
+    // Public read-only access for directory apps (collectionGroup "apps")
+    match /{path=**}/apps/{appId} {
+      allow read: if true;
+    }
+
+    // Public directory appearance config (logoVariant, third-party favicon toggle)
+    match /public/{docId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
     match /users/{userId} {
       allow read: if isPrimaryOwner(userId)
         || (isSignedIn() && resource != null && resource.data.backupEmail == normalizedTokenEmail());
 
       // Only the primary owner may modify their own profile & backupEmail link
-      allow create, update: if isPrimaryOwner(userId);
-      allow delete: if isPrimaryOwner(userId);
+      allow create, update, delete: if isPrimaryOwner(userId);
 
       match /apps/{appId} {
-        allow read, write: if isPrimaryOrAuthorizedBackup(userId);
+        allow read: if true;
+        allow create, update, delete: if isPrimaryOrAuthorizedBackup(userId);
       }
 
       match /settings/{settingId} {

@@ -23,6 +23,14 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    subscribeToPublicApps: (onData: (a: AppRecord[]) => void) => {
+      onData([]);
+      return () => {};
+    },
+    subscribeToPublicAppearance: (onData: (a: { logoVariant: "vector" | "cosmic"; useThirdPartyFavicons: boolean }) => void) => {
+      onData({ logoVariant: "vector", useThirdPartyFavicons: true });
+      return () => {};
+    },
     resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
       workspaceUid: uid,
       primaryEmail: email,

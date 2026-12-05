@@ -1,8 +1,14 @@
 "use client";
 
-import React from "react";
-import { AuthScreen } from "@/components/AuthScreen";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 
-export default function LoginPage() {
-  return <AuthScreen initialMode="login" />;
+export default function LegacyLoginRedirectPage() {
+  const router = useRouter();
+
+  useEffect(() => {
+    router.replace("/admin/login");
+  }, [router]);
+
+  return null;
 }

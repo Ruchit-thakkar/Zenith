@@ -1,5 +1,6 @@
 import {
   collection,
+  collectionGroup,
   deleteDoc,
   doc,
   getDoc,
@@ -171,6 +172,10 @@ function backupEmailDocRef(normalizedEmail: string) {
   return doc(requireDb(), "backupEmails", normalizedEmail);
 }
 
+function publicAppearanceDocRef() {
+  return doc(requireDb(), "public", "appearance");
+}
+
 export function extractSettingsFromPrefs(prefs: UserPreferences): ZenithSettings {
   return {
     theme: prefs.theme,
@@ -306,6 +311,55 @@ function docToAppRecord(id: string, raw: Record<string, unknown>): AppRecord {
 }
 
 // ---------- Real-time Subscriptions ----------
+
+export interface PublicAppearance {
+  logoVariant: ZenithSettings["logoVariant"];
+  useThirdPartyFavicons: boolean;
+}
+
+export function subscribeToPublicApps(
+  onData: (apps: AppRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const q = collectionGroup(requireDb(), "apps");
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const records = snapshot.docs.map((d) =>
+        docToAppRecord(d.id, d.data() as Record<string, unknown>)
+      );
+      records.sort((a, b) => a.orderIndex - b.orderIndex || a.createdAt - b.createdAt);
+      onData(records);
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export function subscribeToPublicAppearance(
+  onData: (appearance: PublicAppearance) => void
+): Unsubscribe {
+  return onSnapshot(
+    publicAppearanceDocRef(),
+    (snapshot) => {
+      const raw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : {};
+      onData({
+        logoVariant:
+          raw.logoVariant === "vector" || raw.logoVariant === "cosmic"
+            ? raw.logoVariant
+            : DEFAULT_SETTINGS.logoVariant,
+        useThirdPartyFavicons:
+          typeof raw.useThirdPartyFavicons === "boolean"
+            ? raw.useThirdPartyFavicons
+            : DEFAULT_SETTINGS.useThirdPartyFavicons,
+      });
+    },
+    () => {
+      // Fall back to default public appearance if unavailable
+    }
+  );
+}
 
 export function subscribeToApps(
   uid: string,
@@ -551,6 +605,20 @@ export async function saveSettings(
   patch: Partial<ZenithSettings>
 ): Promise<void> {
   await setDoc(preferencesDocRef(uid), patch, { merge: true });
+
+  // Mirror public visual settings (logo & third-party favicon toggle) so "/" stays in sync
+  const publicPatch: Partial<PublicAppearance> = {};
+  if (patch.logoVariant !== undefined) publicPatch.logoVariant = patch.logoVariant;
+  if (patch.useThirdPartyFavicons !== undefined) {
+    publicPatch.useThirdPartyFavicons = patch.useThirdPartyFavicons;
+  }
+  if (Object.keys(publicPatch).length > 0) {
+    try {
+      await setDoc(publicAppearanceDocRef(), publicPatch, { merge: true });
+    } catch {
+      // Non-fatal if public appearance doc write is restricted
+    }
+  }
 }
 
 export async function saveLockConfig(

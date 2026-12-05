@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
-  createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -13,10 +13,7 @@ import { ZenithLogo } from "@/components/ZenithLogo";
 import { auth, googleProvider } from "@/lib/firebase";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 
-type AuthMode = "login" | "register";
-
 interface AuthScreenProps {
-  initialMode?: AuthMode;
   initialError?: string | null;
 }
 
@@ -30,10 +27,6 @@ export function mapFirebaseAuthError(code: string | undefined, fallbackMessage?:
     case "auth/wrong-password":
     case "auth/invalid-credential":
       return "Incorrect email or password.";
-    case "auth/email-already-in-use":
-      return "An account with this email already exists.";
-    case "auth/weak-password":
-      return "Password must be at least 6 characters.";
     case "auth/unauthorized-domain":
       return "Domain not authorized in Firebase Console. Add this hostname under Authentication -> Settings -> Authorized domains.";
     case "auth/operation-not-allowed":
@@ -70,14 +63,12 @@ function shouldPreferRedirect(): boolean {
   return Boolean(isStandalone || isCoarsePointer);
 }
 
-export function AuthScreen({ initialMode = "login", initialError = null }: AuthScreenProps) {
+export function AuthScreen({ initialError = null }: AuthScreenProps) {
   const router = useRouter();
   const { viewportHeight } = useVisualViewport();
 
-  const [mode, setMode] = useState<AuthMode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(initialError);
   const [busy, setBusy] = useState(false);
@@ -87,13 +78,6 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
       setError(initialError);
     }
   }, [initialError]);
-
-  const switchMode = (nextMode: AuthMode) => {
-    setMode(nextMode);
-    setError(null);
-    setConfirmPassword("");
-    router.replace(nextMode === "login" ? "/login" : "/register");
-  };
 
   const handleEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -108,10 +92,6 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
       setError("Password must be at least 6 characters.");
       return;
     }
-    if (mode === "register" && password !== confirmPassword) {
-      setError("Passwords do not match.");
-      return;
-    }
 
     if (!auth) {
       setError("Firebase authentication is not configured.");
@@ -120,12 +100,8 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
 
     setBusy(true);
     try {
-      if (mode === "login") {
-        await signInWithEmailAndPassword(auth, trimmedEmail, password);
-      } else {
-        await createUserWithEmailAndPassword(auth, trimmedEmail, password);
-      }
-      router.replace("/");
+      await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      router.replace("/admin/dashboard");
     } catch (err) {
       const fbErr = err as { code?: string; message?: string };
       setError(mapFirebaseAuthError(fbErr?.code, fbErr?.message));
@@ -148,32 +124,25 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
         return;
       }
 
-      // Guard against about:blank popup hangs where promise neither resolves nor rejects promptly
       const timeoutPromise = new Promise<never>((_, reject) => {
         setTimeout(() => reject({ code: "auth/popup-blocked" }), 45_000);
       });
 
       await Promise.race([signInWithPopup(auth, googleProvider), timeoutPromise]);
-      router.replace("/");
+      router.replace("/admin/dashboard");
     } catch (err) {
       const fbErr = err as { code?: string; message?: string };
       const code = fbErr?.code;
       if (
         code === "auth/popup-blocked" ||
-        code === "auth/popup-closed-by-user" ||
-        code === "auth/cancelled-popup-request" ||
         code === "auth/operation-not-supported-in-this-environment"
       ) {
-        if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
-          try {
-            await signInWithRedirect(auth, googleProvider);
-            return;
-          } catch (redirectErr) {
-            const rErr = redirectErr as { code?: string; message?: string };
-            setError(mapFirebaseAuthError(rErr?.code, rErr?.message));
-          }
-        } else {
-          setError(mapFirebaseAuthError(code, fbErr?.message));
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const rErr = redirectErr as { code?: string; message?: string };
+          setError(mapFirebaseAuthError(rErr?.code, rErr?.message));
         }
       } else {
         setError(mapFirebaseAuthError(code, fbErr?.message));
@@ -196,50 +165,14 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
         <div className="flex flex-col items-center text-center">
           <ZenithLogo size={52} />
           <h1 className="mt-3 text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">
-            Zenith
+            Zenith Admin
           </h1>
           <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
-            {mode === "login"
-              ? "Sign in to sync your launcher across devices"
-              : "Create an account to save your launcher"}
+            Sign in with authorized admin credentials
           </p>
         </div>
 
-        {/* Mode Tabs */}
-        <div
-          className="mt-6 grid grid-cols-2 gap-1 rounded-xl border border-[var(--border)] bg-[var(--bg)] p-1"
-          role="tablist"
-          aria-label="Authentication mode"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "login"}
-            onClick={() => switchMode("login")}
-            className={`rounded-lg py-2 text-[14px] font-semibold transition-colors ${
-              mode === "login"
-                ? "bg-[var(--surface)] text-[var(--accent-label)] border border-[var(--border)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Sign in
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "register"}
-            onClick={() => switchMode("register")}
-            className={`rounded-lg py-2 text-[14px] font-semibold transition-colors ${
-              mode === "register"
-                ? "bg-[var(--surface)] text-[var(--accent-label)] border border-[var(--border)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Register
-          </button>
-        </div>
-
-        <form onSubmit={handleEmailSubmit} noValidate className="mt-5 space-y-4">
+        <form onSubmit={handleEmailSubmit} noValidate className="mt-6 space-y-4">
           <div>
             <label
               htmlFor="auth-email"
@@ -262,7 +195,7 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
                 onFocus={(e) =>
                   e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" })
                 }
-                placeholder="you@example.com"
+                placeholder="admin@example.com"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-3.5 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
               />
             </div>
@@ -283,14 +216,14 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
               <input
                 id="auth-password"
                 type={showPassword ? "text" : "password"}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 onFocus={(e) =>
                   e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" })
                 }
-                placeholder="At least 6 characters"
+                placeholder="Enter password"
                 className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-10 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
               />
               <button
@@ -308,36 +241,6 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
             </div>
           </div>
 
-          {mode === "register" && (
-            <div>
-              <label
-                htmlFor="auth-confirm-password"
-                className="block text-[14px] font-semibold text-[var(--text-primary)] mb-1.5"
-              >
-                Confirm password
-              </label>
-              <div className="relative flex items-center">
-                <Lock
-                  className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-secondary)]"
-                  aria-hidden="true"
-                />
-                <input
-                  id="auth-confirm-password"
-                  type={showPassword ? "text" : "password"}
-                  autoComplete="new-password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  onFocus={(e) =>
-                    e.currentTarget.scrollIntoView({ block: "nearest", behavior: "smooth" })
-                  }
-                  placeholder="Repeat your password"
-                  className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] py-2.5 pl-10 pr-3.5 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]"
-                />
-              </div>
-            </div>
-          )}
-
           {error && (
             <p className="text-[12px] text-[var(--danger)]" role="alert">
               {error}
@@ -349,13 +252,7 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
             disabled={busy}
             className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-[14px] font-semibold text-[var(--accent-text)] transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {busy
-              ? mode === "login"
-                ? "Signing in..."
-                : "Creating account..."
-              : mode === "login"
-                ? "Sign in"
-                : "Create account"}
+            {busy ? "Signing in..." : "Sign in"}
           </button>
         </form>
 
@@ -385,6 +282,15 @@ export function AuthScreen({ initialMode = "login", initialError = null }: AuthS
           </svg>
           <span>{busy ? "Connecting to Google..." : "Continue with Google"}</span>
         </button>
+
+        <div className="mt-5 text-center">
+          <Link
+            href="/"
+            className="text-[12px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            Back to public directory
+          </Link>
+        </div>
       </div>
     </main>
   );
