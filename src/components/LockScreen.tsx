@@ -35,7 +35,7 @@ export function LockScreen() {
       const current = Date.now();
       setNow(current);
       if (lockConfig.lockedUntil && current >= lockConfig.lockedUntil) {
-        updateLockConfig({ failedAttempts: 0, lockedUntil: null });
+        void updateLockConfig({ failedAttempts: 0, lockedUntil: null });
         setError(null);
       }
     }, 500);
@@ -47,11 +47,11 @@ export function LockScreen() {
       const nextAttempts = lockConfig.failedAttempts + 1;
       if (nextAttempts >= MAX_FAILED_ATTEMPTS) {
         const until = Date.now() + LOCKOUT_DURATION_MS;
-        updateLockConfig({ failedAttempts: nextAttempts, lockedUntil: until });
+        void updateLockConfig({ failedAttempts: nextAttempts, lockedUntil: until });
         setNow(Date.now());
         setError("Too many incorrect attempts. Locked for 30 seconds.");
       } else {
-        updateLockConfig({ failedAttempts: nextAttempts });
+        void updateLockConfig({ failedAttempts: nextAttempts });
         const remaining = MAX_FAILED_ATTEMPTS - nextAttempts;
         setError(
           `${baseMessage} (${remaining} ${remaining === 1 ? "attempt" : "attempts"} left)`
@@ -71,7 +71,7 @@ export function LockScreen() {
       try {
         const ok = await verifySecret(candidate, lockConfig.salt, lockConfig.hash);
         if (ok) {
-          updateLockConfig({ failedAttempts: 0, lockedUntil: null });
+          void updateLockConfig({ failedAttempts: 0, lockedUntil: null });
           setPin("");
           unlockSession();
         } else {
@@ -103,7 +103,7 @@ export function LockScreen() {
           lockConfig.hash
         );
         if (ok) {
-          updateLockConfig({ failedAttempts: 0, lockedUntil: null });
+          void updateLockConfig({ failedAttempts: 0, lockedUntil: null });
           unlockSession();
         } else {
           recordFailure("Incorrect pattern.");

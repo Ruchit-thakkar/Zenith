@@ -16,8 +16,8 @@ import type { AppRecord } from "@/types/zenith";
 function makeApp(overrides: Partial<AppRecord> & { id: string; name: string; url: string }): AppRecord {
   return {
     openMode: "new-tab",
-    position: 0,
-    iconBlob: null,
+    orderIndex: 0,
+    iconUrl: null,
     createdAt: 1000,
     updatedAt: 1000,
     ...overrides,
@@ -91,23 +91,23 @@ describe("validateIconFile", () => {
 
 describe("reorder logic", () => {
   const apps = [
-    makeApp({ id: "a", name: "A", url: "https://a.test", position: 0 }),
-    makeApp({ id: "b", name: "B", url: "https://b.test", position: 1 }),
-    makeApp({ id: "c", name: "C", url: "https://c.test", position: 2 }),
+    makeApp({ id: "a", name: "A", url: "https://a.test", orderIndex: 0 }),
+    makeApp({ id: "b", name: "B", url: "https://b.test", orderIndex: 1 }),
+    makeApp({ id: "c", name: "C", url: "https://c.test", orderIndex: 2 }),
   ];
 
-  it("moves left, right, to top, and by indices while normalizing positions", () => {
+  it("moves left, right, to top, and by indices while normalizing orderIndex", () => {
     const left = moveAppLeft(apps, "b");
-    expect(left.map((x) => `${x.id}:${x.position}`)).toEqual(["b:0", "a:1", "c:2"]);
+    expect(left.map((x) => `${x.id}:${x.orderIndex}`)).toEqual(["b:0", "a:1", "c:2"]);
 
     const right = moveAppRight(apps, "b");
-    expect(right.map((x) => `${x.id}:${x.position}`)).toEqual(["a:0", "c:1", "b:2"]);
+    expect(right.map((x) => `${x.id}:${x.orderIndex}`)).toEqual(["a:0", "c:1", "b:2"]);
 
     const top = moveAppToTop(apps, "c");
-    expect(top.map((x) => `${x.id}:${x.position}`)).toEqual(["c:0", "a:1", "b:2"]);
+    expect(top.map((x) => `${x.id}:${x.orderIndex}`)).toEqual(["c:0", "a:1", "b:2"]);
 
     const dragged = reorderByIndices(apps, 0, 2);
-    expect(dragged.map((x) => `${x.id}:${x.position}`)).toEqual(["b:0", "c:1", "a:2"]);
+    expect(dragged.map((x) => `${x.id}:${x.orderIndex}`)).toEqual(["b:0", "c:1", "a:2"]);
   });
 
   it("returns original array on boundary no-ops", () => {
@@ -119,8 +119,8 @@ describe("reorder logic", () => {
 
 describe("filterApps", () => {
   const apps = [
-    makeApp({ id: "1", name: "Linear", url: "https://linear.app", position: 0 }),
-    makeApp({ id: "2", name: "Docs", url: "https://nextjs.org/docs", position: 1 }),
+    makeApp({ id: "1", name: "Linear", url: "https://linear.app", orderIndex: 0 }),
+    makeApp({ id: "2", name: "Docs", url: "https://nextjs.org/docs", orderIndex: 1 }),
   ];
 
   it("matches by app name or domain case-insensitively", () => {
@@ -143,7 +143,7 @@ describe("validateImportPayload", () => {
           name: "Linear",
           url: "linear.app",
           openMode: "new-tab",
-          position: 0,
+          orderIndex: 0,
         },
       ],
     });

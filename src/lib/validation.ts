@@ -83,6 +83,16 @@ export function isSafeHttpUrl(url: string): boolean {
   }
 }
 
+export function isSafeIconUrl(url: string): boolean {
+  if (
+    url.startsWith("data:image/png;base64,") ||
+    url.startsWith("data:image/svg+xml")
+  ) {
+    return true;
+  }
+  return isSafeHttpUrl(url);
+}
+
 export function canonicalizeUrlForDuplicateCheck(url: string): string {
   try {
     const parsed = new URL(url);
@@ -140,7 +150,7 @@ export function filterApps(apps: AppRecord[], query: string): AppRecord[] {
 export function normalizePositions(apps: AppRecord[]): AppRecord[] {
   return apps.map((app, index) => ({
     ...app,
-    position: index,
+    orderIndex: index,
   }));
 }
 
@@ -239,26 +249,35 @@ export function validateImportPayload(raw: unknown): ImportValidationResult {
     const openMode: OpenMode =
       rec.openMode === "standalone" ? "standalone" : "new-tab";
 
-    const iconDataUrl =
-      typeof rec.iconDataUrl === "string" &&
-      (rec.iconDataUrl.startsWith("data:image/png;base64,") ||
-        rec.iconDataUrl.startsWith("data:image/svg+xml"))
-        ? rec.iconDataUrl
-        : null;
+    const rawIcon =
+      typeof rec.iconUrl === "string"
+        ? rec.iconUrl
+        : typeof rec.iconDataUrl === "string"
+          ? rec.iconDataUrl
+          : null;
+
+    const iconUrl = rawIcon && isSafeIconUrl(rawIcon) ? rawIcon : null;
+
+    const orderIndex =
+      typeof rec.orderIndex === "number"
+        ? rec.orderIndex
+        : typeof rec.position === "number"
+          ? rec.position
+          : i;
 
     validatedApps.push({
       id: typeof rec.id === "string" && rec.id.trim() ? rec.id : crypto.randomUUID(),
       name: nameCheck.value,
       url: urlCheck.value,
       openMode,
-      position: typeof rec.position === "number" ? rec.position : i,
-      iconDataUrl,
+      orderIndex,
+      iconUrl,
       createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
       updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : Date.now(),
     });
   }
 
-  validatedApps.sort((a, b) => a.position - b.position);
+  validatedApps.sort((a, b) => a.orderIndex - b.orderIndex);
 
   return {
     valid: true,

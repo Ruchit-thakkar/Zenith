@@ -1,61 +1,63 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
-  addApp,
-  deleteAllData,
-  deleteApp,
-  exportAllData,
-  getAllApps,
-  importData,
-  reorderAppsTransaction,
-  updateApp,
+  DEFAULT_SETTINGS,
+  DEFAULT_USER_PREFERENCES,
+  buildExportPayload,
+  extractLockConfigFromPrefs,
+  extractSettingsFromPrefs,
 } from "@/lib/storage";
-import { validateImportPayload } from "@/lib/validation";
+import type { AppRecord, UserPreferences } from "@/types/zenith";
 
-describe("storage module (IndexedDB + localStorage)", () => {
-  beforeEach(async () => {
-    await deleteAllData();
+describe("Firestore storage helpers", () => {
+  it("extracts settings and lock config from UserPreferences", () => {
+    const prefs: UserPreferences = {
+      ...DEFAULT_USER_PREFERENCES,
+      theme: "light",
+      logoVariant: "cosmic",
+      lockEnabled: true,
+      lockType: "pin",
+      lockSalt: "salt-val",
+      lockHash: "hash-val",
+    };
+
+    const settings = extractSettingsFromPrefs(prefs);
+    expect(settings.theme).toBe("light");
+    expect(settings.logoVariant).toBe("cosmic");
+
+    const lock = extractLockConfigFromPrefs(prefs);
+    expect(lock.lockEnabled).toBe(true);
+    expect(lock.method).toBe("pin");
+    expect(lock.salt).toBe("salt-val");
+    expect(lock.hash).toBe("hash-val");
   });
 
-  it("persists apps, updates, reorders in a single transaction, and deletes", async () => {
-    const a = await addApp({ name: "One", url: "one.example", openMode: "new-tab" });
-    const b = await addApp({ name: "Two", url: "two.example", openMode: "standalone" });
-
-    let all = await getAllApps();
-    expect(all.map((x) => `${x.name}:${x.position}`)).toEqual(["One:0", "Two:1"]);
-
-    const updatedA = await updateApp(a.id, { name: "One Updated" });
-    await reorderAppsTransaction([b, updatedA]);
-
-    all = await getAllApps();
-    expect(all.map((x) => `${x.id}:${x.position}`)).toEqual([`${b.id}:0`, `${a.id}:1`]);
-
-    await deleteApp(b.id);
-    all = await getAllApps();
-    expect(all).toHaveLength(1);
-    expect(all[0].name).toBe("One Updated");
-    expect(all[0].position).toBe(0);
-  });
-
-  it("exports and merges backups while skipping duplicate URLs", async () => {
-    await addApp({ name: "GitHub", url: "https://github.com", openMode: "new-tab" });
-    const exported = await exportAllData();
-    expect(exported.apps).toHaveLength(1);
-
-    const parsed = validateImportPayload({
-      app: "zenith",
-      version: 1,
-      apps: [
-        { id: "dup", name: "GitHub Dup", url: "https://github.com/", openMode: "new-tab", position: 0 },
-        { id: "new", name: "Linear", url: "https://linear.app", openMode: "standalone", position: 1 },
-      ],
+  it("disables lock method when lockEnabled is false", () => {
+    const lock = extractLockConfigFromPrefs({
+      ...DEFAULT_USER_PREFERENCES,
+      lockEnabled: false,
+      lockType: "pin",
     });
-    expect(parsed.valid).toBe(true);
+    expect(lock.lockEnabled).toBe(false);
+    expect(lock.method).toBe("none");
+  });
 
-    const mergeResult = await importData(parsed.payload!, "merge");
-    expect(mergeResult.addedCount).toBe(1);
-    expect(mergeResult.skippedCount).toBe(1);
-
-    const all = await getAllApps();
-    expect(all.map((a) => a.name)).toEqual(["GitHub", "Linear"]);
+  it("builds versioned export payload from current Firestore state", () => {
+    const apps: AppRecord[] = [
+      {
+        id: "1",
+        name: "GitHub",
+        url: "https://github.com",
+        openMode: "new-tab",
+        orderIndex: 0,
+        iconUrl: "https://www.google.com/s2/favicons?domain=github.com&sz=128",
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ];
+    const payload = buildExportPayload(apps, DEFAULT_SETTINGS);
+    expect(payload.app).toBe("zenith");
+    expect(payload.version).toBe(1);
+    expect(payload.apps).toHaveLength(1);
+    expect(payload.apps[0].orderIndex).toBe(0);
   });
 });

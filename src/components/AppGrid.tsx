@@ -110,7 +110,7 @@ function AppTile({
           onContextMenu={handleContextMenu}
           onKeyDown={handleKeyDown}
           {...(reorderMode ? {} : longPressHandlers)}
-          className="flex h-full w-full items-center justify-center rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5 transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]"
+          className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--surface-hover)]"
         >
           <AppTileIcon
             app={app}

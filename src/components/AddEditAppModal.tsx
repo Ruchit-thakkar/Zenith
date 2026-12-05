@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Upload, X } from "lucide-react";
 import { useZenith } from "@/components/ZenithProvider";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
-import { sanitizeUploadedIcon } from "@/lib/icons";
+import { sanitizeUploadedIconToDataUrl } from "@/lib/icons";
 import {
   APP_NAME_MAX_LENGTH,
   isDuplicateUrl,
@@ -22,9 +22,8 @@ export function AddEditAppModal() {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [openMode, setOpenMode] = useState<OpenMode>("new-tab");
-  const [customIconBlob, setCustomIconBlob] = useState<Blob | null>(null);
+  const [customIconUrl, setCustomIconUrl] = useState<string | null>(null);
   const [iconChanged, setIconChanged] = useState(false);
-  const [iconPreviewUrl, setIconPreviewUrl] = useState<string | null>(null);
 
   const [nameTouched, setNameTouched] = useState(false);
   const [urlTouched, setUrlTouched] = useState(false);
@@ -44,13 +43,13 @@ export function AddEditAppModal() {
       setName(editingApp.name);
       setUrl(editingApp.url);
       setOpenMode(editingApp.openMode);
-      setCustomIconBlob(editingApp.iconBlob);
+      setCustomIconUrl(editingApp.iconUrl);
       setIconChanged(false);
     } else {
       setName(prefillName ?? "");
       setUrl("");
       setOpenMode(settings.defaultOpenMode);
-      setCustomIconBlob(null);
+      setCustomIconUrl(null);
       setIconChanged(false);
     }
 
@@ -61,16 +60,6 @@ export function AddEditAppModal() {
     setSubmitError(null);
     setSaving(false);
   }, [open, editingApp, prefillName, settings.defaultOpenMode]);
-
-  useEffect(() => {
-    if (!customIconBlob) {
-      setIconPreviewUrl(null);
-      return;
-    }
-    const objectUrl = URL.createObjectURL(customIconBlob);
-    setIconPreviewUrl(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [customIconBlob]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,8 +97,8 @@ export function AddEditAppModal() {
     }
 
     try {
-      const sanitized = await sanitizeUploadedIcon(file);
-      setCustomIconBlob(sanitized);
+      const dataUrl = await sanitizeUploadedIconToDataUrl(file);
+      setCustomIconUrl(dataUrl);
       setIconChanged(true);
     } catch {
       setIconError("Could not read icon file.");
@@ -117,7 +106,7 @@ export function AddEditAppModal() {
   };
 
   const handleClearIcon = () => {
-    setCustomIconBlob(null);
+    setCustomIconUrl(null);
     setIconChanged(true);
     setIconError(null);
     if (fileInputRef.current) {
@@ -152,7 +141,7 @@ export function AddEditAppModal() {
             name: nameValidation.value,
             url: urlValidation.value,
             openMode,
-            iconBlob: customIconBlob,
+            iconUrl: customIconUrl,
             iconChanged,
           },
           urlChanged
@@ -162,7 +151,7 @@ export function AddEditAppModal() {
           name: nameValidation.value,
           url: urlValidation.value,
           openMode,
-          iconBlob: customIconBlob,
+          iconUrl: customIconUrl,
         });
       }
       closeModal();
@@ -283,16 +272,16 @@ export function AddEditAppModal() {
               Icon <span className="font-normal text-[var(--text-secondary)]">(optional)</span>
             </span>
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg)] p-2">
-                {iconPreviewUrl ? (
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--bg)]">
+                {customIconUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={iconPreviewUrl}
+                    src={customIconUrl}
                     alt=""
-                    className="h-full w-full object-contain"
+                    className="h-full w-full object-cover scale-105 block"
                   />
                 ) : (
-                  <span className="text-[20px] font-semibold text-[var(--text-primary)]">
+                  <span className="text-[20px] font-semibold text-[var(--accent-label)] uppercase">
                     {(name.trim().charAt(0) || "Z").toUpperCase()}
                   </span>
                 )}
@@ -322,7 +311,7 @@ export function AddEditAppModal() {
                   <span>Upload PNG / SVG</span>
                 </label>
 
-                {customIconBlob && (
+                {customIconUrl && (
                   <button
                     type="button"
                     onClick={handleClearIcon}
@@ -334,7 +323,7 @@ export function AddEditAppModal() {
               </div>
             </div>
             <p className="mt-1.5 text-[12px] text-[var(--text-secondary)]">
-              Auto-fetched in the background if left empty. Max 200 KB.
+              High-resolution favicon auto-fetched if left empty. Max 200 KB.
             </p>
             {iconError && (
               <p className="mt-1 text-[12px] text-[var(--danger)]">{iconError}</p>

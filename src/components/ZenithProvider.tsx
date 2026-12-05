@@ -9,7 +9,14 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { fetchAppIcon } from "@/lib/icons";
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signOut,
+  type User,
+} from "firebase/auth";
+import { auth } from "@/lib/firebase";
+import { resolveAppIconUrl } from "@/lib/icons";
 import { LOGO_ASSETS, getNextLogoVariant } from "@/lib/logos";
 import {
   DEFAULT_LOCK_CONFIG,
@@ -17,13 +24,14 @@ import {
   addApp as dbAddApp,
   deleteAllData as dbDeleteAllData,
   deleteApp as dbDeleteApp,
-  getAllApps,
-  getLockConfig,
-  getSettings,
+  extractLockConfigFromPrefs,
+  extractSettingsFromPrefs,
   importData as dbImportData,
   reorderAppsTransaction,
   saveLockConfig,
   saveSettings,
+  subscribeToApps,
+  subscribeToPreferences,
   updateApp as dbUpdateApp,
   updateAppIcon,
 } from "@/lib/storage";
@@ -52,13 +60,16 @@ interface ModalState {
 }
 
 interface ZenithContextValue {
-  // Hydration & Auth gate
+  // Hydration, Auth & Lock gate
   mounted: boolean;
+  authReady: boolean;
+  user: User | null;
+  logout: () => Promise<void>;
   isLocked: boolean;
   lockConfig: LockConfig;
   unlockSession: () => void;
   lockSession: () => void;
-  updateLockConfig: (patch: Partial<LockConfig>) => LockConfig;
+  updateLockConfig: (patch: Partial<LockConfig>) => Promise<void>;
 
   // Theme & Settings
   settings: ZenithSettings;
@@ -143,12 +154,16 @@ function applyFaviconToDocument(variant: LogoVariant) {
 
 export function ZenithProvider({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+
   const [settings, setSettings] = useState<ZenithSettings>(DEFAULT_SETTINGS);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
   const [lockConfig, setLockConfig] = useState<LockConfig>(DEFAULT_LOCK_CONFIG);
-  const [isLocked, setIsLocked] = useState(true);
+  const [isLocked, setIsLocked] = useState(false);
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
+
   const [modalState, setModalState] = useState<ModalState>({
     open: false,
     editingApp: null,
@@ -157,6 +172,12 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
   const hiddenAtRef = useRef<number | null>(null);
   const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialLockCheckedForUidRef = useRef<string | null>(null);
+  const lockConfigRef = useRef<LockConfig>(DEFAULT_LOCK_CONFIG);
+
+  useEffect(() => {
+    lockConfigRef.current = lockConfig;
+  }, [lockConfig]);
 
   const showStatus = useCallback((msg: string) => {
     setStatusMessage(msg);
@@ -171,44 +192,91 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     if (statusTimerRef.current) clearTimeout(statusTimerRef.current);
   }, []);
 
-  const loadApps = useCallback(async () => {
-    setAppsLoading(true);
-    try {
-      const list = await getAllApps();
-      setApps(list);
-    } catch {
-      showStatus("Unable to read saved apps from local storage.");
-    } finally {
-      setAppsLoading(false);
-    }
-  }, [showStatus]);
-
-  // Initial client mount: read settings, lock config, and apply theme
+  // Initial client theme & favicon setup
   useEffect(() => {
-    const loadedSettings = getSettings();
-    const loadedLock = getLockConfig();
-    const resolved = resolveTheme(loadedSettings.theme);
-
-    setSettings(loadedSettings);
+    const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
     setResolvedTheme(resolved);
-    applyThemeToDocument(loadedSettings.theme, resolved);
-    applyFaviconToDocument(loadedSettings.logoVariant);
-
-    setLockConfig(loadedLock);
-    setIsLocked(loadedLock.method !== "none");
+    applyThemeToDocument(DEFAULT_SETTINGS.theme, resolved);
+    applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
     setMounted(true);
   }, []);
 
-  // Load apps from IndexedDB only when unlocked
+  // Subscribe to Firebase Auth state and handle redirect result
   useEffect(() => {
-    if (!mounted) return;
-    if (isLocked) {
-      // Clear in-memory apps while locked so nothing sensitive lingers in state
-      setApps([]);
+    if (!auth) {
+      setAuthReady(true);
       return;
     }
-    void loadApps();
-  }, [mounted, isLocked, loadApps]);
+
+    void getRedirectResult(auth).catch(() => {
+      // Redirect sign-in error handled gracefully if no pending redirect
+    });
+
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        initialLockCheckedForUidRef.current = null;
+        setApps([]);
+        setAppsLoading(false);
+        setSettings(DEFAULT_SETTINGS);
+        setLockConfig(DEFAULT_LOCK_CONFIG);
+        setIsLocked(false);
+        const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
+        setResolvedTheme(resolved);
+        applyThemeToDocument(DEFAULT_SETTINGS.theme, resolved);
+        applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
+      }
+    });
+
+    return () => unsub();
+  }, []);
+
+  // Real-time Firestore subscriptions for preferences and apps
+  useEffect(() => {
+    if (!user) return;
+    setAppsLoading(true);
+
+    const unsubPrefs = subscribeToPreferences(
+      user.uid,
+      (prefs) => {
+        const nextSettings = extractSettingsFromPrefs(prefs);
+        const nextLock = extractLockConfigFromPrefs(prefs);
+        const resolved = resolveTheme(nextSettings.theme);
+
+        setSettings(nextSettings);
+        setResolvedTheme(resolved);
+        applyThemeToDocument(nextSettings.theme, resolved);
+        applyFaviconToDocument(nextSettings.logoVariant);
+        setLockConfig(nextLock);
+
+        if (initialLockCheckedForUidRef.current !== user.uid) {
+          initialLockCheckedForUidRef.current = user.uid;
+          setIsLocked(nextLock.lockEnabled && nextLock.method !== "none");
+        }
+      },
+      () => {
+        showStatus("Unable to sync preferences from Firestore.");
+      }
+    );
+
+    const unsubApps = subscribeToApps(
+      user.uid,
+      (records) => {
+        setApps(records);
+        setAppsLoading(false);
+      },
+      () => {
+        setAppsLoading(false);
+        showStatus("Unable to sync apps from Firestore.");
+      }
+    );
+
+    return () => {
+      unsubPrefs();
+      unsubApps();
+    };
+  }, [user, showStatus]);
 
   // System color-scheme listener when theme === "system"
   useEffect(() => {
@@ -225,7 +293,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener("change", onChange);
   }, [mounted, settings.theme]);
 
-  // Visibility change lock check (PRD 5.4)
+  // Visibility change lock check
   useEffect(() => {
     if (!mounted || typeof document === "undefined") return;
 
@@ -233,12 +301,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       if (document.visibilityState === "hidden") {
         hiddenAtRef.current = Date.now();
       } else if (document.visibilityState === "visible") {
-        const currentLock = getLockConfig();
-        if (currentLock.method === "none") return;
+        const currentLock = lockConfigRef.current;
+        if (!currentLock.lockEnabled || currentLock.method === "none") return;
         const hiddenAt = hiddenAtRef.current;
         hiddenAtRef.current = null;
         if (hiddenAt !== null && Date.now() - hiddenAt >= currentLock.idleTimeoutMs) {
-          setLockConfig(currentLock);
           setIsLocked(true);
           setModalState({ open: false, editingApp: null });
         }
@@ -249,70 +316,106 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [mounted]);
 
-  const setTheme = useCallback((theme: ThemePreference) => {
-    const next = saveSettings({ theme });
-    const resolved = resolveTheme(theme);
-    setSettings(next);
-    setResolvedTheme(resolved);
-    applyThemeToDocument(theme, resolved);
+  const logout = useCallback(async () => {
+    if (!auth) return;
+    setModalState({ open: false, editingApp: null });
+    await signOut(auth);
   }, []);
+
+  const setTheme = useCallback(
+    (theme: ThemePreference) => {
+      const resolved = resolveTheme(theme);
+      setSettings((prev) => ({ ...prev, theme }));
+      setResolvedTheme(resolved);
+      applyThemeToDocument(theme, resolved);
+      if (user) {
+        void saveSettings(user.uid, { theme });
+      }
+    },
+    [user]
+  );
 
   const toggleTheme = useCallback(() => {
     const nextPref: ThemePreference = resolvedTheme === "dark" ? "light" : "dark";
     setTheme(nextPref);
   }, [resolvedTheme, setTheme]);
 
-  const setLogoVariant = useCallback((logoVariant: LogoVariant) => {
-    const next = saveSettings({ logoVariant });
-    setSettings(next);
-    applyFaviconToDocument(logoVariant);
-  }, []);
+  const setLogoVariant = useCallback(
+    (logoVariant: LogoVariant) => {
+      setSettings((prev) => ({ ...prev, logoVariant }));
+      applyFaviconToDocument(logoVariant);
+      if (user) {
+        void saveSettings(user.uid, { logoVariant });
+      }
+    },
+    [user]
+  );
 
   const toggleLogoVariant = useCallback(() => {
     setLogoVariant(getNextLogoVariant(settings.logoVariant));
   }, [setLogoVariant, settings.logoVariant]);
 
-  const updateSettings = useCallback((patch: Partial<ZenithSettings>) => {
-    const next = saveSettings(patch);
-    setSettings(next);
-    if (patch.theme) {
-      const resolved = resolveTheme(patch.theme);
-      setResolvedTheme(resolved);
-      applyThemeToDocument(patch.theme, resolved);
-    }
-    if (patch.logoVariant) {
-      applyFaviconToDocument(patch.logoVariant);
-    }
-  }, []);
+  const updateSettings = useCallback(
+    (patch: Partial<ZenithSettings>) => {
+      setSettings((prev) => ({ ...prev, ...patch }));
+      if (patch.theme) {
+        const resolved = resolveTheme(patch.theme);
+        setResolvedTheme(resolved);
+        applyThemeToDocument(patch.theme, resolved);
+      }
+      if (patch.logoVariant) {
+        applyFaviconToDocument(patch.logoVariant);
+      }
+      if (user) {
+        void saveSettings(user.uid, patch);
+      }
+    },
+    [user]
+  );
 
   const unlockSession = useCallback(() => {
     setIsLocked(false);
-    setLockConfig(getLockConfig());
   }, []);
 
   const lockSession = useCallback(() => {
-    const current = getLockConfig();
-    if (current.method !== "none") {
+    if (lockConfig.lockEnabled && lockConfig.method !== "none") {
       setIsLocked(true);
       setModalState({ open: false, editingApp: null });
     }
-  }, []);
+  }, [lockConfig.lockEnabled, lockConfig.method]);
 
-  const updateLockConfig = useCallback((patch: Partial<LockConfig>) => {
-    const next = saveLockConfig(patch);
-    setLockConfig(next);
-    return next;
-  }, []);
+  const updateLockConfig = useCallback(
+    async (patch: Partial<LockConfig>) => {
+      setLockConfig((prev) => {
+        const nextMethod =
+          patch.method !== undefined
+            ? patch.method
+            : patch.lockEnabled === false
+              ? "none"
+              : prev.method;
+        return {
+          ...prev,
+          ...patch,
+          method: nextMethod,
+          lockEnabled:
+            patch.lockEnabled !== undefined
+              ? patch.lockEnabled && nextMethod !== "none"
+              : nextMethod !== "none",
+        };
+      });
+      if (user) {
+        await saveLockConfig(user.uid, patch);
+      }
+    },
+    [user]
+  );
 
   const runBackgroundIconFetch = useCallback(
-    (appId: string, url: string, allowThirdParty: boolean) => {
+    (uid: string, appId: string, url: string, allowThirdParty: boolean) => {
       void (async () => {
-        const result = await fetchAppIcon(url, allowThirdParty);
-        if (!result.blob && !result.fallbackUrl) return;
-        const updated = await updateAppIcon(appId, result.blob, result.fallbackUrl);
-        if (updated) {
-          setApps((prev) => prev.map((a) => (a.id === appId ? updated : a)));
-        }
+        const resolvedIconUrl = await resolveAppIconUrl(url, allowThirdParty);
+        if (!resolvedIconUrl) return;
+        await updateAppIcon(uid, appId, resolvedIconUrl);
       })();
     },
     []
@@ -320,59 +423,79 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
   const createApp = useCallback(
     async (draft: AppDraft): Promise<AppRecord> => {
-      const created = await dbAddApp({
-        name: draft.name,
-        url: draft.url,
-        openMode: draft.openMode,
-        iconBlob: draft.iconBlob ?? null,
-      });
-      setApps((prev) => [...prev, created]);
+      if (!user) throw new Error("Sign in required.");
+      const created = await dbAddApp(
+        user.uid,
+        {
+          name: draft.name,
+          url: draft.url,
+          openMode: draft.openMode,
+          iconUrl: draft.iconUrl ?? null,
+        },
+        apps
+      );
 
-      // Fetch icon in background if user did not supply a custom icon
-      if (!draft.iconBlob) {
-        runBackgroundIconFetch(created.id, created.url, settings.useThirdPartyFavicons);
+      if (!draft.iconUrl) {
+        runBackgroundIconFetch(
+          user.uid,
+          created.id,
+          created.url,
+          settings.useThirdPartyFavicons
+        );
       }
 
       return created;
     },
-    [runBackgroundIconFetch, settings.useThirdPartyFavicons]
+    [user, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
   );
 
   const editApp = useCallback(
     async (id: string, draft: AppDraft, urlChanged: boolean): Promise<AppRecord> => {
-      const updated = await dbUpdateApp(id, {
+      if (!user) throw new Error("Sign in required.");
+      const existing = apps.find((a) => a.id === id);
+      if (!existing) throw new Error("App not found.");
+
+      const updated = await dbUpdateApp(user.uid, existing, {
         name: draft.name,
         url: draft.url,
         openMode: draft.openMode,
         ...(draft.iconChanged
-          ? { iconBlob: draft.iconBlob ?? null, iconFallbackUrl: null }
+          ? { iconUrl: draft.iconUrl ?? null }
           : urlChanged
-            ? { iconBlob: null, iconFallbackUrl: null }
+            ? { iconUrl: null }
             : {}),
       });
 
-      setApps((prev) => prev.map((a) => (a.id === id ? updated : a)));
-
-      // Changing the URL re-runs icon fetching unless user uploaded a new icon in the same edit
-      if (urlChanged && !(draft.iconChanged && draft.iconBlob)) {
-        runBackgroundIconFetch(updated.id, updated.url, settings.useThirdPartyFavicons);
+      if (urlChanged && !(draft.iconChanged && draft.iconUrl)) {
+        runBackgroundIconFetch(
+          user.uid,
+          updated.id,
+          updated.url,
+          settings.useThirdPartyFavicons
+        );
       }
 
       return updated;
     },
-    [runBackgroundIconFetch, settings.useThirdPartyFavicons]
+    [user, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
   );
 
-  const removeApp = useCallback(async (id: string) => {
-    const remaining = await dbDeleteApp(id);
-    setApps(remaining);
-  }, []);
+  const removeApp = useCallback(
+    async (id: string) => {
+      if (!user) return;
+      await dbDeleteApp(user.uid, id, apps);
+    },
+    [user, apps]
+  );
 
-  const persistOrder = useCallback(async (ordered: AppRecord[]) => {
-    setApps(ordered);
-    const saved = await reorderAppsTransaction(ordered);
-    setApps(saved);
-  }, []);
+  const persistOrder = useCallback(
+    async (ordered: AppRecord[]) => {
+      if (!user) return;
+      setApps(ordered);
+      await reorderAppsTransaction(user.uid, ordered);
+    },
+    [user]
+  );
 
   const moveLeft = useCallback(
     async (id: string) => {
@@ -435,21 +558,15 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
   const importBackup = useCallback(
     async (payload: ZenithExportPayload, mode: "replace" | "merge") => {
-      const result = await dbImportData(payload, mode);
-      const nextSettings = getSettings();
-      const resolved = resolveTheme(nextSettings.theme);
-      setSettings(nextSettings);
-      setResolvedTheme(resolved);
-      applyThemeToDocument(nextSettings.theme, resolved);
-      applyFaviconToDocument(nextSettings.logoVariant);
-      await loadApps();
-      return result;
+      if (!user) throw new Error("Sign in required.");
+      return dbImportData(user.uid, payload, mode, apps);
     },
-    [loadApps]
+    [user, apps]
   );
 
   const wipeAllData = useCallback(async () => {
-    await dbDeleteAllData();
+    if (!user) return;
+    await dbDeleteAllData(user.uid);
     setApps([]);
     setSettings(DEFAULT_SETTINGS);
     const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
@@ -458,7 +575,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
     setLockConfig(DEFAULT_LOCK_CONFIG);
     setIsLocked(false);
-  }, []);
+  }, [user]);
 
   const openAddModal = useCallback((prefillName?: string) => {
     setModalState({ open: true, editingApp: null, prefillName });
@@ -472,9 +589,15 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     setModalState({ open: false, editingApp: null });
   }, []);
 
+  // Only expose apps when unlocked
+  const visibleApps = useMemo(() => (isLocked ? [] : apps), [isLocked, apps]);
+
   const value = useMemo<ZenithContextValue>(
     () => ({
       mounted,
+      authReady,
+      user,
+      logout,
       isLocked,
       lockConfig,
       unlockSession,
@@ -487,7 +610,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
-      apps,
+      apps: visibleApps,
       appsLoading,
       createApp,
       editApp,
@@ -508,6 +631,9 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       mounted,
+      authReady,
+      user,
+      logout,
       isLocked,
       lockConfig,
       unlockSession,
@@ -520,7 +646,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
-      apps,
+      visibleApps,
       appsLoading,
       createApp,
       editApp,

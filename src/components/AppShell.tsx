@@ -1,10 +1,11 @@
 "use client";
 
-import React from "react";
+import React, { useEffect } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { Home, Moon, Plus, Search, Settings, Sun, X } from "lucide-react";
 import { AddEditAppModal } from "@/components/AddEditAppModal";
+import { AuthScreen } from "@/components/AuthScreen";
 import { LockScreen } from "@/components/LockScreen";
 import { ZenithLogo } from "@/components/ZenithLogo";
 import { useZenith } from "@/components/ZenithProvider";
@@ -54,8 +55,11 @@ function NavIcon({ href, active }: { href: NavItem["href"]; active: boolean }) {
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const {
     mounted,
+    authReady,
+    user,
     isLocked,
     settings,
     resolvedTheme,
@@ -67,9 +71,38 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   } = useZenith();
   const { keyboardOpen } = useVisualViewport();
 
-  // Before client hydration completes, render neutral canvas without any app data
-  if (!mounted) {
-    return <div className="min-h-dvh w-full bg-[var(--bg)]" />;
+  const isAuthRoute = pathname === "/login" || pathname === "/register";
+
+  useEffect(() => {
+    if (!mounted || !authReady) return;
+    if (user && isAuthRoute) {
+      router.replace("/");
+    }
+  }, [mounted, authReady, user, isAuthRoute, router]);
+
+  // Neutral shell before client hydration & Firebase auth check finish
+  if (!mounted || !authReady) {
+    return (
+      <div className="min-h-dvh w-full flex items-center justify-center bg-[var(--bg)]">
+        <ZenithLogo size={44} />
+      </div>
+    );
+  }
+
+  // Unauthenticated users are gated to Login / Register
+  if (!user) {
+    if (isAuthRoute) {
+      return <>{children}</>;
+    }
+    return <AuthScreen initialMode="login" />;
+  }
+
+  if (isAuthRoute) {
+    return (
+      <div className="min-h-dvh w-full flex items-center justify-center bg-[var(--bg)]">
+        <ZenithLogo size={44} variant={settings.logoVariant} />
+      </div>
+    );
   }
 
   // While locked, only LockScreen is rendered — no header, nav, or app DOM

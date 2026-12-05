@@ -11,9 +11,8 @@ export interface AppRecord {
   name: string;
   url: string;
   openMode: OpenMode;
-  position: number;
-  iconBlob: Blob | null;
-  iconFallbackUrl?: string | null;
+  orderIndex: number;
+  iconUrl: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -22,7 +21,7 @@ export interface AppDraft {
   name: string;
   url: string;
   openMode: OpenMode;
-  iconBlob?: Blob | null;
+  iconUrl?: string | null;
   iconChanged?: boolean;
 }
 
@@ -35,9 +34,21 @@ export interface ZenithSettings {
 }
 
 export interface LockConfig {
+  lockEnabled: boolean;
   method: LockMethod;
   salt: string | null;
   hash: string | null;
+  webAuthnCredentialId: string | null;
+  idleTimeoutMs: number;
+  failedAttempts: number;
+  lockedUntil: number | null;
+}
+
+export interface UserPreferences extends ZenithSettings {
+  lockEnabled: boolean;
+  lockType: LockMethod;
+  lockSalt: string | null;
+  lockHash: string | null;
   webAuthnCredentialId: string | null;
   idleTimeoutMs: number;
   failedAttempts: number;
@@ -49,8 +60,8 @@ export interface ExportedApp {
   name: string;
   url: string;
   openMode: OpenMode;
-  position: number;
-  iconDataUrl?: string | null;
+  orderIndex: number;
+  iconUrl?: string | null;
   createdAt: number;
   updatedAt: number;
 }

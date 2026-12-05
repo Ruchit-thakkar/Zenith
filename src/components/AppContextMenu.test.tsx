@@ -9,8 +9,8 @@ const sampleApp: AppRecord = {
   name: "Linear",
   url: "https://linear.app",
   openMode: "new-tab",
-  position: 1,
-  iconBlob: null,
+  orderIndex: 1,
+  iconUrl: null,
   createdAt: 1000,
   updatedAt: 1000,
 };

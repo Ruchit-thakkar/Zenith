@@ -1,10 +1,7 @@
-import { ICON_MAX_BYTES } from "@/lib/validation";
-
 const FETCH_TIMEOUT_MS = 3500;
 
-export interface IconFetchResult {
-  blob: Blob | null;
-  fallbackUrl: string | null;
+export function getThirdPartyFaviconUrl(hostname: string): string {
+  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`;
 }
 
 async function fetchWithTimeout(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
@@ -21,35 +18,14 @@ async function fetchWithTimeout(url: string, timeoutMs = FETCH_TIMEOUT_MS): Prom
   }
 }
 
-async function fetchImageBlob(url: string): Promise<Blob | null> {
-  try {
-    const res = await fetchWithTimeout(url);
-    if (!res.ok) return null;
-    const contentType = res.headers.get("content-type") ?? "";
-    const blob = await res.blob();
-    if (blob.size === 0 || blob.size > ICON_MAX_BYTES * 4) return null;
-    const effectiveType = blob.type || contentType;
-    if (
-      effectiveType &&
-      !effectiveType.startsWith("image/") &&
-      !effectiveType.includes("icon")
-    ) {
-      return null;
-    }
-    return blob;
-  } catch {
-    return null;
-  }
-}
-
-async function tryManifestIcon(origin: string): Promise<Blob | null> {
+async function tryManifestIconUrl(origin: string): Promise<string | null> {
   const manifestCandidates = [`${origin}/manifest.json`, `${origin}/manifest.webmanifest`];
   for (const manifestUrl of manifestCandidates) {
     try {
       const res = await fetchWithTimeout(manifestUrl);
       if (!res.ok) continue;
       const json = (await res.json()) as {
-        icons?: Array<{ src?: string; sizes?: string; type?: string }>;
+        icons?: Array<{ src?: string; sizes?: string }>;
       };
       if (!Array.isArray(json.icons) || json.icons.length === 0) continue;
 
@@ -61,11 +37,9 @@ async function tryManifestIcon(origin: string): Promise<Blob | null> {
           return sizeB - sizeA;
         });
 
-      for (const icon of sorted.slice(0, 3)) {
-        if (!icon.src) continue;
-        const resolvedUrl = new URL(icon.src, manifestUrl).toString();
-        const blob = await fetchImageBlob(resolvedUrl);
-        if (blob) return blob;
+      const best = sorted[0]?.src;
+      if (best) {
+        return new URL(best, manifestUrl).toString();
       }
     } catch {
       // Cross-origin manifest blocked or absent; continue chain.
@@ -74,77 +48,79 @@ async function tryManifestIcon(origin: string): Promise<Blob | null> {
   return null;
 }
 
-export function getThirdPartyFaviconUrl(hostname: string): string {
-  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`;
+async function checkDirectImageReachable(url: string): Promise<boolean> {
+  try {
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) return false;
+    const ct = res.headers.get("content-type") ?? "";
+    return ct === "" || ct.startsWith("image/") || ct.includes("icon");
+  } catch {
+    return false;
+  }
 }
 
 /**
- * Fallback chain per PRD 4.2:
- * 1. Target origin's manifest.json icons (if reachable & CORS-allowed)
- * 2. /apple-touch-icon.png or /favicon.ico on target origin
- * 3. Third-party favicon service (only when explicitly enabled by user)
- * 4. Monogram fallback (handled by UI when both blob & fallbackUrl are null)
+ * Resolves the highest-resolution icon URL for an app:
+ * 1. Target origin's manifest.json icons (if CORS-allowed)
+ * 2. /apple-touch-icon.png on target origin (if CORS-allowed)
+ * 3. High-resolution Google s2/favicons endpoint (sz=128) when third-party favicons are enabled
+ * 4. null (monogram fallback)
  */
-export async function fetchAppIcon(
+export async function resolveAppIconUrl(
   targetUrl: string,
   allowThirdPartyFavicon: boolean
-): Promise<IconFetchResult> {
+): Promise<string | null> {
   let parsed: URL;
   try {
     parsed = new URL(targetUrl);
   } catch {
-    return { blob: null, fallbackUrl: null };
+    return null;
   }
 
   const origin = parsed.origin;
 
-  // 1. manifest.json on origin
-  const manifestBlob = await tryManifestIcon(origin);
-  if (manifestBlob) {
-    return { blob: manifestBlob, fallbackUrl: null };
+  const manifestIcon = await tryManifestIconUrl(origin);
+  if (manifestIcon) {
+    return manifestIcon;
   }
 
-  // 2. /apple-touch-icon.png and /favicon.ico on target origin
-  const directCandidates = [
-    `${origin}/apple-touch-icon.png`,
-    `${origin}/favicon.ico`,
-  ];
-  for (const candidate of directCandidates) {
-    const blob = await fetchImageBlob(candidate);
-    if (blob) {
-      return { blob, fallbackUrl: null };
-    }
+  const appleTouch = `${origin}/apple-touch-icon.png`;
+  if (await checkDirectImageReachable(appleTouch)) {
+    return appleTouch;
   }
 
-  // 3. Optional third-party favicon service
   if (allowThirdPartyFavicon) {
-    const serviceUrl = getThirdPartyFaviconUrl(parsed.hostname);
-    const blob = await fetchImageBlob(serviceUrl);
-    if (blob) {
-      return { blob, fallbackUrl: null };
-    }
-    // If CORS prevents reading bytes as a Blob, allow <img> fallback URL when online
-    return { blob: null, fallbackUrl: serviceUrl };
+    return getThirdPartyFaviconUrl(parsed.hostname);
   }
 
-  // 4. Monogram
-  return { blob: null, fallbackUrl: null };
+  return null;
 }
 
-export async function sanitizeUploadedIcon(file: File): Promise<Blob> {
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Failed to read icon file."));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read icon file."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+export async function sanitizeUploadedIconToDataUrl(file: File): Promise<string> {
   const lower = file.name.toLowerCase();
   const isSvg = file.type === "image/svg+xml" || lower.endsWith(".svg");
   if (!isSvg) {
-    return file;
+    return readBlobAsDataUrl(file);
   }
 
   const rawText = await file.text();
-  // Strip potentially dangerous elements/attributes in SVG
   const cleaned = rawText
     .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
     .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, "")
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
     .replace(/javascript:/gi, "");
 
-  return new Blob([cleaned], { type: "image/svg+xml" });
+  return readBlobAsDataUrl(new Blob([cleaned], { type: "image/svg+xml" }));
 }

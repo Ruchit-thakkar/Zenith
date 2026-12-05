@@ -4,54 +4,37 @@ import React, { useEffect, useState } from "react";
 import type { AppRecord } from "@/types/zenith";
 
 interface AppTileIconProps {
-  app: Pick<AppRecord, "name" | "iconBlob" | "iconFallbackUrl">;
+  app: Pick<AppRecord, "name" | "iconUrl">;
   allowThirdPartyFallback?: boolean;
-  sizeClass?: string;
 }
 
 export function AppTileIcon({
   app,
-  allowThirdPartyFallback = false,
-  sizeClass = "w-full h-full",
+  allowThirdPartyFallback = true,
 }: AppTileIconProps) {
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [remoteFailed, setRemoteFailed] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
 
   useEffect(() => {
-    setRemoteFailed(false);
-    if (!app.iconBlob) {
-      setBlobUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(app.iconBlob);
-    setBlobUrl(url);
-    return () => {
-      URL.revokeObjectURL(url);
-    };
-  }, [app.iconBlob]);
+    setImageFailed(false);
+  }, [app.iconUrl]);
 
-  const src =
-    blobUrl ??
-    (allowThirdPartyFallback && !remoteFailed && app.iconFallbackUrl
-      ? app.iconFallbackUrl
-      : null);
+  const isThirdParty =
+    app.iconUrl?.startsWith("https://www.google.com/s2/favicons") ?? false;
+  const canRenderUrl =
+    Boolean(app.iconUrl) &&
+    !imageFailed &&
+    (!isThirdParty || allowThirdPartyFallback);
 
-  if (src) {
+  if (canRenderUrl && app.iconUrl) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={src}
+        src={app.iconUrl}
         alt=""
         aria-hidden="true"
         draggable={false}
-        onError={() => {
-          if (src === blobUrl) {
-            setBlobUrl(null);
-          } else {
-            setRemoteFailed(true);
-          }
-        }}
-        className={`${sizeClass} object-contain select-none pointer-events-none`}
+        onError={() => setImageFailed(true)}
+        className="w-full h-full object-cover scale-105 block select-none pointer-events-none"
       />
     );
   }
@@ -61,7 +44,7 @@ export function AppTileIcon({
   return (
     <span
       aria-hidden="true"
-      className="select-none font-semibold text-[28px] leading-none text-[var(--text-primary)]"
+      className="select-none font-semibold text-[24px] leading-none text-[var(--accent-label)] uppercase"
     >
       {initial}
     </span>

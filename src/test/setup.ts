@@ -1,5 +1,4 @@
 import "@testing-library/jest-dom/vitest";
-import "fake-indexeddb/auto";
 
 // Polyfill matchMedia for jsdom
 if (typeof window !== "undefined" && !window.matchMedia) {
@@ -24,4 +23,9 @@ if (typeof URL.createObjectURL !== "function") {
 }
 if (typeof URL.revokeObjectURL !== "function") {
   URL.revokeObjectURL = () => {};
+}
+
+// Polyfill scrollIntoView in jsdom
+if (typeof HTMLElement !== "undefined" && !HTMLElement.prototype.scrollIntoView) {
+  HTMLElement.prototype.scrollIntoView = () => {};
 }

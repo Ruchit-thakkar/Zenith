@@ -63,7 +63,8 @@ export function SecuritySettingsSection() {
     setPinDraft("");
 
     if (action === "disable") {
-      updateLockConfig({
+      await updateLockConfig({
+        lockEnabled: false,
         method: "none",
         salt: null,
         hash: null,
@@ -90,7 +91,8 @@ export function SecuritySettingsSection() {
       setBusy(true);
       try {
         const credId = await registerBiometricCredential();
-        updateLockConfig({
+        await updateLockConfig({
+          lockEnabled: true,
           method: "biometric",
           salt: null,
           hash: null,
@@ -203,7 +205,8 @@ export function SecuritySettingsSection() {
     setBusy(true);
     try {
       const { salt, hash } = await hashSecret(pin);
-      updateLockConfig({
+      await updateLockConfig({
+        lockEnabled: true,
         method: "pin",
         salt,
         hash,
@@ -241,7 +244,8 @@ export function SecuritySettingsSection() {
     setBusy(true);
     try {
       const { salt, hash } = await hashSecret(serializePattern(nodes));
-      updateLockConfig({
+      await updateLockConfig({
+        lockEnabled: true,
         method: "pattern",
         salt,
         hash,
@@ -302,9 +306,9 @@ export function SecuritySettingsSection() {
           <span>About App Lock</span>
         </div>
         <p>
-          App Lock is a UI gate, not encryption. Saved apps in localStorage and
-          IndexedDB remain readable by anyone with access to this browser profile.
-          It keeps casual viewers out of the interface.
+          App Lock is a UI gate synced to your Zenith account so your lock preference
+          follows you across devices. It keeps casual viewers out of an open session,
+          and does not encrypt your Firestore documents client-side.
         </p>
         <p>
           A 4-digit PIN has only 10,000 combinations, so the 30-second lockout after
@@ -375,7 +379,7 @@ export function SecuritySettingsSection() {
             id="lock-idle-timeout"
             value={lockConfig.idleTimeoutMs}
             onChange={(e) =>
-              updateLockConfig({ idleTimeoutMs: Number(e.target.value) })
+              void updateLockConfig({ idleTimeoutMs: Number(e.target.value) })
             }
             className="w-full sm:w-64 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-[14px] text-[var(--text-primary)]"
           >
