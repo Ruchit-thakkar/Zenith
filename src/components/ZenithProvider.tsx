@@ -160,20 +160,37 @@ function applyThemeToDocument(pref: ThemePreference, resolved: ResolvedTheme) {
 
 function applyFaviconToDocument(variant: LogoVariant) {
   if (typeof document === "undefined") return;
-  const href = (LOGO_ASSETS[variant] ?? LOGO_ASSETS.vector).src;
-  const existingIcons = document.querySelectorAll<HTMLLinkElement>('link[rel*="icon"]');
+  const asset = LOGO_ASSETS[variant] ?? LOGO_ASSETS.vector;
+
+  const existingIcons = document.querySelectorAll<HTMLLinkElement>('link[rel*="icon"]:not([rel="apple-touch-icon"])');
   if (existingIcons.length === 0) {
     const link = document.createElement("link");
     link.rel = "icon";
-    link.type = "image/jpeg";
-    link.href = href;
+    link.type = "image/png";
+    link.href = asset.faviconSrc;
     document.head.appendChild(link);
-    return;
+  } else {
+    existingIcons.forEach((link) => {
+      link.type = "image/png";
+      link.href = asset.faviconSrc;
+    });
   }
-  existingIcons.forEach((link) => {
-    link.type = "image/jpeg";
-    link.href = href;
-  });
+
+  let appleIcon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]');
+  if (!appleIcon) {
+    appleIcon = document.createElement("link");
+    appleIcon.rel = "apple-touch-icon";
+    document.head.appendChild(appleIcon);
+  }
+  appleIcon.href = asset.appleTouchIcon;
+
+  let manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (!manifestLink) {
+    manifestLink = document.createElement("link");
+    manifestLink.rel = "manifest";
+    document.head.appendChild(manifestLink);
+  }
+  manifestLink.href = asset.manifestPath;
 }
 
 export function ZenithProvider({ children }: { children: React.ReactNode }) {

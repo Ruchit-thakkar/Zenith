@@ -5,7 +5,6 @@ export function middleware(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const isDev = process.env.NODE_ENV === "development";
 
-  // Omit 'strict-dynamic' so allowlisted Google Auth / gapi scripts load cleanly alongside nonced Next.js scripts
   const cspDirectives = [
     "default-src 'self'",
     isDev
@@ -15,6 +14,8 @@ export function middleware(request: NextRequest) {
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
     "connect-src 'self' https: wss:",
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com",
     "object-src 'none'",
     "base-uri 'self'",
@@ -41,7 +42,8 @@ export function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!api|_next/static|_next/image|favicon.ico).*)",
+      source:
+        "/((?!api|_next/static|_next/image|favicon.ico|sw.js|manifest.*\\.json|icons/|logos/).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },

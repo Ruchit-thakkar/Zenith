@@ -54,7 +54,10 @@ vi.mock("@/lib/storage", async (importOriginal) => {
       primaryEmail: email,
       isBackupSession: false,
     }),
-    subscribeToUserProfile: (_uid: string, onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void) => {
+    subscribeToUserProfile: (
+      _uid: string,
+      onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void
+    ) => {
       onData({ primaryEmail: "user@zenith.app", backupEmail: null, updatedAt: 1000 });
       return () => {};
     },
@@ -76,13 +79,15 @@ import { AppShell } from "@/components/AppShell";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
 
-describe("Logo and favicon toggle in Settings drawer", () => {
+describe("PWA logo, favicon, apple-touch-icon, and manifest toggle", () => {
   beforeEach(() => {
     mockState.reset(DEFAULT_USER_PREFERENCES);
-    document.head.querySelectorAll('link[rel*="icon"]').forEach((el) => el.remove());
+    document.head
+      .querySelectorAll('link[rel*="icon"], link[rel="manifest"]')
+      .forEach((el) => el.remove());
   });
 
-  it("toggles between both uploaded logos, syncs Firestore preference, and updates document favicon", async () => {
+  it("toggles between both logos and updates PWA icon, apple-touch-icon, and manifest", async () => {
     render(
       <ZenithProvider>
         <AppShell>
@@ -94,8 +99,15 @@ describe("Logo and favicon toggle in Settings drawer", () => {
     const settingsBtn = await screen.findByRole("button", { name: "Open settings" });
 
     await waitFor(() => {
-      const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');
-      expect(iconLink?.getAttribute("href")).toBe("/logos/zenith-logo-1.jpg");
+      expect(
+        document.head.querySelector('link[rel="icon"]')?.getAttribute("href")
+      ).toBe("/icons/eclipse-192.png");
+      expect(
+        document.head.querySelector('link[rel="apple-touch-icon"]')?.getAttribute("href")
+      ).toBe("/icons/eclipse-apple-180.png");
+      expect(
+        document.head.querySelector('link[rel="manifest"]')?.getAttribute("href")
+      ).toBe("/manifest-eclipse.json");
     });
 
     fireEvent.click(settingsBtn);
@@ -104,8 +116,15 @@ describe("Logo and favicon toggle in Settings drawer", () => {
     fireEvent.click(cosmicRadio);
 
     await waitFor(() => {
-      const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');
-      expect(iconLink?.getAttribute("href")).toBe("/logos/zenith-logo-2.jpg");
+      expect(
+        document.head.querySelector('link[rel="icon"]')?.getAttribute("href")
+      ).toBe("/icons/singularity-192.png");
+      expect(
+        document.head.querySelector('link[rel="apple-touch-icon"]')?.getAttribute("href")
+      ).toBe("/icons/singularity-apple-180.png");
+      expect(
+        document.head.querySelector('link[rel="manifest"]')?.getAttribute("href")
+      ).toBe("/manifest-singularity.json");
       expect(mockState.getPrefs()?.logoVariant).toBe("cosmic");
     });
 
@@ -113,8 +132,12 @@ describe("Logo and favicon toggle in Settings drawer", () => {
     fireEvent.click(vectorRadio);
 
     await waitFor(() => {
-      const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');
-      expect(iconLink?.getAttribute("href")).toBe("/logos/zenith-logo-1.jpg");
+      expect(
+        document.head.querySelector('link[rel="icon"]')?.getAttribute("href")
+      ).toBe("/icons/eclipse-192.png");
+      expect(
+        document.head.querySelector('link[rel="manifest"]')?.getAttribute("href")
+      ).toBe("/manifest-eclipse.json");
       expect(mockState.getPrefs()?.logoVariant).toBe("vector");
     });
   });

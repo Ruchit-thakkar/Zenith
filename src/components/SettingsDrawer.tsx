@@ -1,10 +1,14 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Download, ExternalLink, LogOut, Trash2, Upload, User as UserIcon, X } from "lucide-react";
+import { Download, ExternalLink, LogOut, Smartphone, Trash2, Upload, User as UserIcon, X } from "lucide-react";
 import { BackupEmailSection } from "@/components/BackupEmailSection";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SecuritySettingsSection } from "@/components/SecuritySettingsSection";
+import {
+  subscribeInstallPrompt,
+  triggerPwaInstall,
+} from "@/components/ServiceWorkerManager";
 import { ZenithLogo } from "@/components/ZenithLogo";
 import { useZenith } from "@/components/ZenithProvider";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
@@ -43,6 +47,11 @@ export function SettingsDrawer() {
   } | null>(null);
   const [confirmWipeOpen, setConfirmWipeOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [installAvailable, setInstallAvailable] = useState(false);
+
+  useEffect(() => {
+    return subscribeInstallPrompt(setInstallAvailable);
+  }, []);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -479,18 +488,31 @@ export function SettingsDrawer() {
             )}
           </section>
 
-          {/* About */}
-          <div className="flex items-center justify-between px-1 text-[12px] text-[var(--text-secondary)]">
-            <span>Zenith v1.1.0</span>
-            <a
-              href="https://github.com/Ruchit-thakkar/Zenith"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-[var(--accent-label)] hover:underline"
-            >
-              <span>Source &amp; feedback</span>
-              <ExternalLink className="h-3 w-3" aria-hidden="true" />
-            </a>
+          {/* About & PWA Install */}
+          <div className="space-y-3">
+            {installAvailable && (
+              <button
+                type="button"
+                onClick={() => void triggerPwaInstall()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-[14px] font-semibold text-[var(--accent-text)] hover:opacity-90"
+              >
+                <Smartphone className="h-4 w-4" aria-hidden="true" />
+                <span>Install Zenith app</span>
+              </button>
+            )}
+
+            <div className="flex items-center justify-between px-1 text-[12px] text-[var(--text-secondary)]">
+              <span>Zenith v1.1.0</span>
+              <a
+                href="https://github.com/Ruchit-thakkar/Zenith"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[var(--accent-label)] hover:underline"
+              >
+                <span>Source &amp; feedback</span>
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </a>
+            </div>
           </div>
         </div>
       </div>
