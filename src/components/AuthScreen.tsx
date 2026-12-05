@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   createUserWithEmailAndPassword,
@@ -17,9 +17,10 @@ type AuthMode = "login" | "register";
 
 interface AuthScreenProps {
   initialMode?: AuthMode;
+  initialError?: string | null;
 }
 
-function mapFirebaseAuthError(code: string | undefined): string {
+export function mapFirebaseAuthError(code: string | undefined, fallbackMessage?: string): string {
   switch (code) {
     case "auth/invalid-email":
       return "Enter a valid email address.";
@@ -33,18 +34,43 @@ function mapFirebaseAuthError(code: string | undefined): string {
       return "An account with this email already exists.";
     case "auth/weak-password":
       return "Password must be at least 6 characters.";
+    case "auth/unauthorized-domain":
+      return "Domain not authorized in Firebase Console. Add this hostname under Authentication -> Settings -> Authorized domains.";
+    case "auth/operation-not-allowed":
+      return "This sign-in provider is not enabled in Firebase Console.";
+    case "auth/popup-blocked":
+      return "Popup was blocked by your browser. Redirecting to Google Sign-In...";
     case "auth/popup-closed-by-user":
-      return "Google sign-in was cancelled.";
+      return "Sign-in popup was closed before completing.";
+    case "auth/cancelled-popup-request":
+      return "Previous sign-in popup was cancelled.";
+    case "auth/account-exists-with-different-credential":
+      return "An account already exists with this email using a different sign-in method.";
+    case "auth/invalid-api-key":
+    case "auth/app-deleted":
+      return "Invalid Firebase configuration. Check your NEXT_PUBLIC_FIREBASE_* keys.";
     case "auth/network-request-failed":
       return "Network error. Check your internet connection and try again.";
     case "auth/too-many-requests":
       return "Too many attempts. Please wait a moment and try again.";
     default:
-      return "Authentication failed. Please try again.";
+      if (code) {
+        return `Sign-in failed (${code}).`;
+      }
+      return fallbackMessage || "Sign-in failed. Please try again.";
   }
 }
 
-export function AuthScreen({ initialMode = "login" }: AuthScreenProps) {
+function shouldPreferRedirect(): boolean {
+  if (typeof window === "undefined") return false;
+  const isStandalone =
+    window.matchMedia?.("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true;
+  const isCoarsePointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+  return Boolean(isStandalone || isCoarsePointer);
+}
+
+export function AuthScreen({ initialMode = "login", initialError = null }: AuthScreenProps) {
   const router = useRouter();
   const { viewportHeight } = useVisualViewport();
 
@@ -53,8 +79,14 @@ export function AuthScreen({ initialMode = "login" }: AuthScreenProps) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialError) {
+      setError(initialError);
+    }
+  }, [initialError]);
 
   const switchMode = (nextMode: AuthMode) => {
     setMode(nextMode);
@@ -95,8 +127,8 @@ export function AuthScreen({ initialMode = "login" }: AuthScreenProps) {
       }
       router.replace("/");
     } catch (err) {
-      const code = (err as { code?: string })?.code;
-      setError(mapFirebaseAuthError(code));
+      const fbErr = err as { code?: string; message?: string };
+      setError(mapFirebaseAuthError(fbErr?.code, fbErr?.message));
     } finally {
       setBusy(false);
     }
@@ -111,23 +143,40 @@ export function AuthScreen({ initialMode = "login" }: AuthScreenProps) {
 
     setBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (shouldPreferRedirect()) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
+      // Guard against about:blank popup hangs where promise neither resolves nor rejects promptly
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        setTimeout(() => reject({ code: "auth/popup-blocked" }), 45_000);
+      });
+
+      await Promise.race([signInWithPopup(auth, googleProvider), timeoutPromise]);
       router.replace("/");
     } catch (err) {
-      const code = (err as { code?: string })?.code;
+      const fbErr = err as { code?: string; message?: string };
+      const code = fbErr?.code;
       if (
         code === "auth/popup-blocked" ||
+        code === "auth/popup-closed-by-user" ||
+        code === "auth/cancelled-popup-request" ||
         code === "auth/operation-not-supported-in-this-environment"
       ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const rCode = (redirectErr as { code?: string })?.code;
-          setError(mapFirebaseAuthError(rCode));
+        if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
+          try {
+            await signInWithRedirect(auth, googleProvider);
+            return;
+          } catch (redirectErr) {
+            const rErr = redirectErr as { code?: string; message?: string };
+            setError(mapFirebaseAuthError(rErr?.code, rErr?.message));
+          }
+        } else {
+          setError(mapFirebaseAuthError(code, fbErr?.message));
         }
       } else {
-        setError(mapFirebaseAuthError(code));
+        setError(mapFirebaseAuthError(code, fbErr?.message));
       }
     } finally {
       setBusy(false);
@@ -334,7 +383,7 @@ export function AuthScreen({ initialMode = "login" }: AuthScreenProps) {
               d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81Z"
             />
           </svg>
-          <span>Continue with Google</span>
+          <span>{busy ? "Connecting to Google..." : "Continue with Google"}</span>
         </button>
       </div>
     </main>

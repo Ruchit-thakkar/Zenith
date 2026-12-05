@@ -32,6 +32,31 @@ export function validateAppName(raw: string): NameValidationResult {
   return { valid: true, value: trimmed };
 }
 
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function validateBackupEmail(
+  raw: string,
+  primaryEmail: string | null | undefined
+): NameValidationResult {
+  const normalized = normalizeEmail(raw);
+  if (!normalized) {
+    return { valid: false, value: normalized, error: "Backup email is required." };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+    return { valid: false, value: normalized, error: "Enter a valid email address." };
+  }
+  if (primaryEmail && normalizeEmail(primaryEmail) === normalized) {
+    return {
+      valid: false,
+      value: normalized,
+      error: "Backup email cannot be the same as your primary account email.",
+    };
+  }
+  return { valid: true, value: normalized };
+}
+
 export function normalizeAndValidateUrl(raw: string): UrlValidationResult {
   const trimmed = raw.trim();
   if (!trimmed) {

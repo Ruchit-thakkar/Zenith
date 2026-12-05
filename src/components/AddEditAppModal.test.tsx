@@ -56,6 +56,15 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
+      workspaceUid: uid,
+      primaryEmail: email,
+      isBackupSession: false,
+    }),
+    subscribeToUserProfile: (_uid: string, onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void) => {
+      onData({ primaryEmail: "user@zenith.app", backupEmail: null, updatedAt: 1000 });
+      return () => {};
+    },
     subscribeToApps: (_uid: string, onData: (a: AppRecord[]) => void) => {
       mockState.setAppsListener(onData);
       return () => {};
@@ -91,7 +100,8 @@ import { AddEditAppModal } from "@/components/AddEditAppModal";
 import { ZenithProvider, useZenith } from "@/components/ZenithProvider";
 
 function TestHarness() {
-  const { openAddModal, apps } = useZenith();
+  const { openAddModal, apps, authReady, workspaceUid } = useZenith();
+  if (!authReady || !workspaceUid) return <div>Loading...</div>;
   return (
     <div>
       <button type="button" onClick={() => openAddModal()}>
@@ -119,7 +129,7 @@ describe("AddEditAppModal", () => {
       </ZenithProvider>
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Open Add" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Add" }));
 
     const nameInput = screen.getByLabelText("App Name");
     const urlInput = screen.getByLabelText("URL");

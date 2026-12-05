@@ -49,6 +49,15 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
+      workspaceUid: uid,
+      primaryEmail: email,
+      isBackupSession: false,
+    }),
+    subscribeToUserProfile: (_uid: string, onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void) => {
+      onData({ primaryEmail: "user@zenith.app", backupEmail: null, updatedAt: 1000 });
+      return () => {};
+    },
     subscribeToApps: (_uid: string, onData: (a: AppRecord[]) => void) => {
       onData([]);
       return () => {};
@@ -67,7 +76,7 @@ import { AppShell } from "@/components/AppShell";
 import { ZenithProvider } from "@/components/ZenithProvider";
 import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
 
-describe("Logo and favicon toggle", () => {
+describe("Logo and favicon toggle in Settings drawer", () => {
   beforeEach(() => {
     mockState.reset(DEFAULT_USER_PREFERENCES);
     document.head.querySelectorAll('link[rel*="icon"]').forEach((el) => el.remove());
@@ -82,16 +91,17 @@ describe("Logo and favicon toggle", () => {
       </ZenithProvider>
     );
 
-    const switchBtn = await screen.findByRole("button", {
-      name: /Switch logo and favicon to Singularity/i,
-    });
+    const settingsBtn = await screen.findByRole("button", { name: "Open settings" });
 
     await waitFor(() => {
       const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');
       expect(iconLink?.getAttribute("href")).toBe("/logos/zenith-logo-1.jpg");
     });
 
-    fireEvent.click(switchBtn);
+    fireEvent.click(settingsBtn);
+
+    const cosmicRadio = await screen.findByRole("radio", { name: /Singularity/i });
+    fireEvent.click(cosmicRadio);
 
     await waitFor(() => {
       const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');
@@ -99,10 +109,8 @@ describe("Logo and favicon toggle", () => {
       expect(mockState.getPrefs()?.logoVariant).toBe("cosmic");
     });
 
-    const switchBackBtn = screen.getByRole("button", {
-      name: /Switch logo and favicon to Eclipse/i,
-    });
-    fireEvent.click(switchBackBtn);
+    const vectorRadio = screen.getByRole("radio", { name: /Eclipse/i });
+    fireEvent.click(vectorRadio);
 
     await waitFor(() => {
       const iconLink = document.head.querySelector<HTMLLinkElement>('link[rel*="icon"]');

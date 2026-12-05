@@ -15,6 +15,7 @@ import {
   signOut,
   type User,
 } from "firebase/auth";
+import { mapFirebaseAuthError } from "@/components/AuthScreen";
 import { auth } from "@/lib/firebase";
 import { resolveAppIconUrl } from "@/lib/icons";
 import { LOGO_ASSETS, getNextLogoVariant } from "@/lib/logos";
@@ -22,16 +23,23 @@ import {
   DEFAULT_LOCK_CONFIG,
   DEFAULT_SETTINGS,
   addApp as dbAddApp,
+  clearCachedLockConfig,
   deleteAllData as dbDeleteAllData,
   deleteApp as dbDeleteApp,
   extractLockConfigFromPrefs,
   extractSettingsFromPrefs,
+  getCachedLockConfig,
   importData as dbImportData,
+  removeBackupEmail as dbRemoveBackupEmail,
   reorderAppsTransaction,
+  resolveWorkspaceForUser,
+  saveBackupEmail as dbSaveBackupEmail,
   saveLockConfig,
   saveSettings,
+  setCachedLockConfig,
   subscribeToApps,
   subscribeToPreferences,
+  subscribeToUserProfile,
   updateApp as dbUpdateApp,
   updateAppIcon,
 } from "@/lib/storage";
@@ -60,11 +68,20 @@ interface ModalState {
 }
 
 interface ZenithContextValue {
-  // Hydration, Auth & Lock gate
+  // Hydration, Auth & Workspace Resolution
   mounted: boolean;
   authReady: boolean;
+  authError: string | null;
   user: User | null;
+  workspaceUid: string | null;
+  primaryEmail: string | null;
+  isBackupSession: boolean;
+  backupEmail: string | null;
+  saveBackupEmailAddress: (email: string) => Promise<string>;
+  removeBackupEmailAddress: () => Promise<void>;
   logout: () => Promise<void>;
+
+  // App Security Gate
   isLocked: boolean;
   lockConfig: LockConfig;
   unlockSession: () => void;
@@ -79,6 +96,13 @@ interface ZenithContextValue {
   setLogoVariant: (variant: LogoVariant) => void;
   toggleLogoVariant: () => void;
   updateSettings: (patch: Partial<ZenithSettings>) => void;
+
+  // Unified Search & Settings Drawer
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  settingsOpen: boolean;
+  openSettings: () => void;
+  closeSettings: () => void;
 
   // Apps
   apps: AppRecord[];
@@ -155,7 +179,13 @@ function applyFaviconToDocument(variant: LogoVariant) {
 export function ZenithProvider({ children }: { children: React.ReactNode }) {
   const [mounted, setMounted] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
+
+  const [workspaceUid, setWorkspaceUid] = useState<string | null>(null);
+  const [primaryEmail, setPrimaryEmail] = useState<string | null>(null);
+  const [isBackupSession, setIsBackupSession] = useState(false);
+  const [backupEmail, setBackupEmail] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<ZenithSettings>(DEFAULT_SETTINGS);
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
@@ -164,6 +194,8 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [appsLoading, setAppsLoading] = useState(true);
 
+  const [searchQuery, setSearchQuery] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [modalState, setModalState] = useState<ModalState>({
     open: false,
     editingApp: null,
@@ -201,44 +233,96 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     setMounted(true);
   }, []);
 
-  // Subscribe to Firebase Auth state and handle redirect result
+  // Subscribe to Firebase Auth state and resolve primary workspace (including backup emails)
   useEffect(() => {
     if (!auth) {
       setAuthReady(true);
       return;
     }
 
-    void getRedirectResult(auth).catch(() => {
-      // Redirect sign-in error handled gracefully if no pending redirect
+    let cancelled = false;
+
+    void getRedirectResult(auth).catch((err) => {
+      const fbErr = err as { code?: string; message?: string };
+      if (fbErr?.code) {
+        setAuthError(mapFirebaseAuthError(fbErr.code, fbErr.message));
+      }
     });
 
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
-      setAuthReady(true);
       if (!firebaseUser) {
         initialLockCheckedForUidRef.current = null;
+        setWorkspaceUid(null);
+        setPrimaryEmail(null);
+        setIsBackupSession(false);
+        setBackupEmail(null);
         setApps([]);
         setAppsLoading(false);
         setSettings(DEFAULT_SETTINGS);
         setLockConfig(DEFAULT_LOCK_CONFIG);
         setIsLocked(false);
+        setSearchQuery("");
+        setSettingsOpen(false);
         const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
         setResolvedTheme(resolved);
         applyThemeToDocument(DEFAULT_SETTINGS.theme, resolved);
         applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
+        setAuthReady(true);
+        return;
       }
+
+      setAuthError(null);
+      setAppsLoading(true);
+      void resolveWorkspaceForUser(firebaseUser.uid, firebaseUser.email)
+        .then((resolvedWs) => {
+          if (cancelled) return;
+          setWorkspaceUid(resolvedWs.workspaceUid);
+          setPrimaryEmail(resolvedWs.primaryEmail);
+          setIsBackupSession(resolvedWs.isBackupSession);
+
+          const cachedLock = getCachedLockConfig(resolvedWs.workspaceUid);
+          if (
+            cachedLock &&
+            initialLockCheckedForUidRef.current !== resolvedWs.workspaceUid
+          ) {
+            setLockConfig(cachedLock);
+            if (cachedLock.lockEnabled && cachedLock.method !== "none") {
+              initialLockCheckedForUidRef.current = resolvedWs.workspaceUid;
+              setIsLocked(true);
+            }
+          }
+          setAuthReady(true);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setWorkspaceUid(firebaseUser.uid);
+          setPrimaryEmail(firebaseUser.email?.trim().toLowerCase() ?? null);
+          setIsBackupSession(false);
+          setAuthReady(true);
+        });
     });
 
-    return () => unsub();
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
-  // Real-time Firestore subscriptions for preferences and apps
+  // Real-time Firestore subscriptions bound to resolved workspaceUid
   useEffect(() => {
-    if (!user) return;
+    if (!user || !workspaceUid) return;
     setAppsLoading(true);
 
+    const unsubProfile = subscribeToUserProfile(workspaceUid, (profile) => {
+      if (profile.primaryEmail) {
+        setPrimaryEmail(profile.primaryEmail);
+      }
+      setBackupEmail(profile.backupEmail);
+    });
+
     const unsubPrefs = subscribeToPreferences(
-      user.uid,
+      workspaceUid,
       (prefs) => {
         const nextSettings = extractSettingsFromPrefs(prefs);
         const nextLock = extractLockConfigFromPrefs(prefs);
@@ -250,8 +334,8 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
         applyFaviconToDocument(nextSettings.logoVariant);
         setLockConfig(nextLock);
 
-        if (initialLockCheckedForUidRef.current !== user.uid) {
-          initialLockCheckedForUidRef.current = user.uid;
+        if (initialLockCheckedForUidRef.current !== workspaceUid) {
+          initialLockCheckedForUidRef.current = workspaceUid;
           setIsLocked(nextLock.lockEnabled && nextLock.method !== "none");
         }
       },
@@ -261,7 +345,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     );
 
     const unsubApps = subscribeToApps(
-      user.uid,
+      workspaceUid,
       (records) => {
         setApps(records);
         setAppsLoading(false);
@@ -273,10 +357,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => {
+      unsubProfile();
       unsubPrefs();
       unsubApps();
     };
-  }, [user, showStatus]);
+  }, [user, workspaceUid, showStatus]);
 
   // System color-scheme listener when theme === "system"
   useEffect(() => {
@@ -308,6 +393,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
         if (hiddenAt !== null && Date.now() - hiddenAt >= currentLock.idleTimeoutMs) {
           setIsLocked(true);
           setModalState({ open: false, editingApp: null });
+          setSettingsOpen(false);
         }
       }
     };
@@ -317,10 +403,40 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
   }, [mounted]);
 
   const logout = useCallback(async () => {
-    if (!auth) return;
+    if (workspaceUid) {
+      clearCachedLockConfig(workspaceUid);
+    }
     setModalState({ open: false, editingApp: null });
-    await signOut(auth);
-  }, []);
+    setSettingsOpen(false);
+    if (auth) {
+      await signOut(auth);
+    }
+  }, [workspaceUid]);
+
+  const saveBackupEmailAddress = useCallback(
+    async (email: string): Promise<string> => {
+      if (!user || !workspaceUid || isBackupSession) {
+        throw new Error("Only the primary account owner can manage the backup email.");
+      }
+      const saved = await dbSaveBackupEmail(
+        workspaceUid,
+        primaryEmail ?? user.email,
+        email,
+        backupEmail
+      );
+      setBackupEmail(saved);
+      return saved;
+    },
+    [user, workspaceUid, isBackupSession, primaryEmail, backupEmail]
+  );
+
+  const removeBackupEmailAddress = useCallback(async () => {
+    if (!user || !workspaceUid || isBackupSession) {
+      throw new Error("Only the primary account owner can remove the backup email.");
+    }
+    await dbRemoveBackupEmail(workspaceUid, backupEmail);
+    setBackupEmail(null);
+  }, [user, workspaceUid, isBackupSession, backupEmail]);
 
   const setTheme = useCallback(
     (theme: ThemePreference) => {
@@ -328,11 +444,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setSettings((prev) => ({ ...prev, theme }));
       setResolvedTheme(resolved);
       applyThemeToDocument(theme, resolved);
-      if (user) {
-        void saveSettings(user.uid, { theme });
+      if (workspaceUid) {
+        void saveSettings(workspaceUid, { theme });
       }
     },
-    [user]
+    [workspaceUid]
   );
 
   const toggleTheme = useCallback(() => {
@@ -344,11 +460,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     (logoVariant: LogoVariant) => {
       setSettings((prev) => ({ ...prev, logoVariant }));
       applyFaviconToDocument(logoVariant);
-      if (user) {
-        void saveSettings(user.uid, { logoVariant });
+      if (workspaceUid) {
+        void saveSettings(workspaceUid, { logoVariant });
       }
     },
-    [user]
+    [workspaceUid]
   );
 
   const toggleLogoVariant = useCallback(() => {
@@ -366,11 +482,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       if (patch.logoVariant) {
         applyFaviconToDocument(patch.logoVariant);
       }
-      if (user) {
-        void saveSettings(user.uid, patch);
+      if (workspaceUid) {
+        void saveSettings(workspaceUid, patch);
       }
     },
-    [user]
+    [workspaceUid]
   );
 
   const unlockSession = useCallback(() => {
@@ -381,33 +497,36 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     if (lockConfig.lockEnabled && lockConfig.method !== "none") {
       setIsLocked(true);
       setModalState({ open: false, editingApp: null });
+      setSettingsOpen(false);
     }
   }, [lockConfig.lockEnabled, lockConfig.method]);
 
   const updateLockConfig = useCallback(
     async (patch: Partial<LockConfig>) => {
-      setLockConfig((prev) => {
-        const nextMethod =
-          patch.method !== undefined
-            ? patch.method
-            : patch.lockEnabled === false
-              ? "none"
-              : prev.method;
-        return {
-          ...prev,
-          ...patch,
-          method: nextMethod,
-          lockEnabled:
-            patch.lockEnabled !== undefined
-              ? patch.lockEnabled && nextMethod !== "none"
-              : nextMethod !== "none",
-        };
-      });
-      if (user) {
-        await saveLockConfig(user.uid, patch);
+      const prev = lockConfigRef.current;
+      const nextMethod =
+        patch.method !== undefined
+          ? patch.method
+          : patch.lockEnabled === false
+            ? "none"
+            : prev.method;
+      const nextLock: LockConfig = {
+        ...prev,
+        ...patch,
+        method: nextMethod,
+        lockEnabled:
+          patch.lockEnabled !== undefined
+            ? patch.lockEnabled && nextMethod !== "none"
+            : nextMethod !== "none",
+      };
+
+      setLockConfig(nextLock);
+      if (workspaceUid) {
+        setCachedLockConfig(workspaceUid, nextLock);
+        await saveLockConfig(workspaceUid, patch);
       }
     },
-    [user]
+    [workspaceUid]
   );
 
   const runBackgroundIconFetch = useCallback(
@@ -423,9 +542,9 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
   const createApp = useCallback(
     async (draft: AppDraft): Promise<AppRecord> => {
-      if (!user) throw new Error("Sign in required.");
+      if (!workspaceUid) throw new Error("Sign in required.");
       const created = await dbAddApp(
-        user.uid,
+        workspaceUid,
         {
           name: draft.name,
           url: draft.url,
@@ -437,7 +556,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
       if (!draft.iconUrl) {
         runBackgroundIconFetch(
-          user.uid,
+          workspaceUid,
           created.id,
           created.url,
           settings.useThirdPartyFavicons
@@ -446,16 +565,16 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
       return created;
     },
-    [user, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
+    [workspaceUid, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
   );
 
   const editApp = useCallback(
     async (id: string, draft: AppDraft, urlChanged: boolean): Promise<AppRecord> => {
-      if (!user) throw new Error("Sign in required.");
+      if (!workspaceUid) throw new Error("Sign in required.");
       const existing = apps.find((a) => a.id === id);
       if (!existing) throw new Error("App not found.");
 
-      const updated = await dbUpdateApp(user.uid, existing, {
+      const updated = await dbUpdateApp(workspaceUid, existing, {
         name: draft.name,
         url: draft.url,
         openMode: draft.openMode,
@@ -468,7 +587,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
       if (urlChanged && !(draft.iconChanged && draft.iconUrl)) {
         runBackgroundIconFetch(
-          user.uid,
+          workspaceUid,
           updated.id,
           updated.url,
           settings.useThirdPartyFavicons
@@ -477,24 +596,24 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
       return updated;
     },
-    [user, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
+    [workspaceUid, apps, runBackgroundIconFetch, settings.useThirdPartyFavicons]
   );
 
   const removeApp = useCallback(
     async (id: string) => {
-      if (!user) return;
-      await dbDeleteApp(user.uid, id, apps);
+      if (!workspaceUid) return;
+      await dbDeleteApp(workspaceUid, id, apps);
     },
-    [user, apps]
+    [workspaceUid, apps]
   );
 
   const persistOrder = useCallback(
     async (ordered: AppRecord[]) => {
-      if (!user) return;
+      if (!workspaceUid) return;
       setApps(ordered);
-      await reorderAppsTransaction(user.uid, ordered);
+      await reorderAppsTransaction(workspaceUid, ordered);
     },
-    [user]
+    [workspaceUid]
   );
 
   const moveLeft = useCallback(
@@ -558,16 +677,19 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
 
   const importBackup = useCallback(
     async (payload: ZenithExportPayload, mode: "replace" | "merge") => {
-      if (!user) throw new Error("Sign in required.");
-      return dbImportData(user.uid, payload, mode, apps);
+      if (!workspaceUid) throw new Error("Sign in required.");
+      return dbImportData(workspaceUid, payload, mode, apps);
     },
-    [user, apps]
+    [workspaceUid, apps]
   );
 
   const wipeAllData = useCallback(async () => {
-    if (!user) return;
-    await dbDeleteAllData(user.uid);
+    if (!workspaceUid) return;
+    await dbDeleteAllData(workspaceUid, isBackupSession ? null : backupEmail);
     setApps([]);
+    if (!isBackupSession) {
+      setBackupEmail(null);
+    }
     setSettings(DEFAULT_SETTINGS);
     const resolved = resolveTheme(DEFAULT_SETTINGS.theme);
     setResolvedTheme(resolved);
@@ -575,7 +697,7 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     applyFaviconToDocument(DEFAULT_SETTINGS.logoVariant);
     setLockConfig(DEFAULT_LOCK_CONFIG);
     setIsLocked(false);
-  }, [user]);
+  }, [workspaceUid, isBackupSession, backupEmail]);
 
   const openAddModal = useCallback((prefillName?: string) => {
     setModalState({ open: true, editingApp: null, prefillName });
@@ -589,14 +711,28 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     setModalState({ open: false, editingApp: null });
   }, []);
 
-  // Only expose apps when unlocked
+  const openSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
   const visibleApps = useMemo(() => (isLocked ? [] : apps), [isLocked, apps]);
 
   const value = useMemo<ZenithContextValue>(
     () => ({
       mounted,
       authReady,
+      authError,
       user,
+      workspaceUid,
+      primaryEmail,
+      isBackupSession,
+      backupEmail,
+      saveBackupEmailAddress,
+      removeBackupEmailAddress,
       logout,
       isLocked,
       lockConfig,
@@ -610,6 +746,11 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
+      searchQuery,
+      setSearchQuery,
+      settingsOpen,
+      openSettings,
+      closeSettings,
       apps: visibleApps,
       appsLoading,
       createApp,
@@ -632,7 +773,14 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
     [
       mounted,
       authReady,
+      authError,
       user,
+      workspaceUid,
+      primaryEmail,
+      isBackupSession,
+      backupEmail,
+      saveBackupEmailAddress,
+      removeBackupEmailAddress,
       logout,
       isLocked,
       lockConfig,
@@ -646,6 +794,10 @@ export function ZenithProvider({ children }: { children: React.ReactNode }) {
       setLogoVariant,
       toggleLogoVariant,
       updateSettings,
+      searchQuery,
+      settingsOpen,
+      openSettings,
+      closeSettings,
       visibleApps,
       appsLoading,
       createApp,

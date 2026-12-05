@@ -13,13 +13,24 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64);
+function base64ToBytes(input: string): Uint8Array {
+  // Accept both Base64URL and standard Base64
+  const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+  const padLength = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + "=".repeat(padLength);
+  const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
@@ -118,49 +129,72 @@ export async function isBiometricSupported(): Promise<boolean> {
   }
 }
 
-export async function registerBiometricCredential(): Promise<string> {
+export async function registerBiometricCredential(userLabel = "zenith-user"): Promise<string> {
+  if (typeof navigator === "undefined" || !navigator.credentials?.create) {
+    throw new Error("WebAuthn biometric registration is not supported in this browser.");
+  }
+
   const challenge = new Uint8Array(32);
   crypto.getRandomValues(challenge);
   const userId = new Uint8Array(16);
   crypto.getRandomValues(userId);
 
-  const credential = (await navigator.credentials.create({
-    publicKey: {
-      challenge,
-      rp: {
-        name: "Zenith",
-        id: window.location.hostname,
+  try {
+    const credential = (await navigator.credentials.create({
+      publicKey: {
+        challenge,
+        rp: {
+          name: "Zenith",
+          id: window.location.hostname,
+        },
+        user: {
+          id: userId,
+          name: userLabel,
+          displayName: userLabel,
+        },
+        pubKeyCredParams: [
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 },
+        ],
+        authenticatorSelection: {
+          authenticatorAttachment: "platform",
+          userVerification: "required",
+          residentKey: "preferred",
+        },
+        timeout: 60_000,
+        attestation: "none",
       },
-      user: {
-        id: userId,
-        name: "zenith-local-user",
-        displayName: "Zenith Local User",
-      },
-      pubKeyCredParams: [
-        { type: "public-key", alg: -7 },
-        { type: "public-key", alg: -257 },
-      ],
-      authenticatorSelection: {
-        authenticatorAttachment: "platform",
-        userVerification: "required",
-        residentKey: "preferred",
-      },
-      timeout: 60_000,
-      attestation: "none",
-    },
-  })) as PublicKeyCredential | null;
+    })) as PublicKeyCredential | null;
 
-  if (!credential) {
-    throw new Error("Biometric setup was cancelled.");
+    if (!credential) {
+      throw new Error("Biometric setup was cancelled.");
+    }
+
+    return bytesToBase64Url(new Uint8Array(credential.rawId));
+  } catch (err) {
+    if (err instanceof DOMException) {
+      if (err.name === "NotAllowedError") {
+        throw new Error("Biometric prompt was cancelled or timed out.");
+      }
+      if (err.name === "SecurityError") {
+        throw new Error("Biometrics require an HTTPS origin.");
+      }
+      if (err.name === "NotSupportedError") {
+        throw new Error("Platform biometrics are not supported on this device.");
+      }
+    }
+    throw err instanceof Error ? err : new Error("Biometric registration failed.");
   }
-
-  return bytesToBase64(new Uint8Array(credential.rawId));
 }
 
-export async function verifyBiometricCredential(credentialIdBase64: string): Promise<boolean> {
+export async function verifyBiometricCredential(credentialIdBase64Url: string): Promise<boolean> {
+  if (typeof navigator === "undefined" || !navigator.credentials?.get) {
+    return false;
+  }
+
   const challenge = new Uint8Array(32);
   crypto.getRandomValues(challenge);
-  const credentialId = base64ToBytes(credentialIdBase64);
+  const credentialId = base64ToBytes(credentialIdBase64Url);
 
   const assertion = await navigator.credentials.get({
     publicKey: {

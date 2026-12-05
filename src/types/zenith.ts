@@ -38,6 +38,8 @@ export interface LockConfig {
   method: LockMethod;
   salt: string | null;
   hash: string | null;
+  fallbackPinSalt: string | null;
+  fallbackPinHash: string | null;
   webAuthnCredentialId: string | null;
   idleTimeoutMs: number;
   failedAttempts: number;
@@ -47,12 +49,29 @@ export interface LockConfig {
 export interface UserPreferences extends ZenithSettings {
   lockEnabled: boolean;
   lockType: LockMethod;
+  securityType: LockMethod;
   lockSalt: string | null;
   lockHash: string | null;
+  patternHash: string | null;
+  fallbackPinSalt: string | null;
+  fallbackPinHash: string | null;
   webAuthnCredentialId: string | null;
   idleTimeoutMs: number;
   failedAttempts: number;
   lockedUntil: number | null;
+}
+
+export interface UserProfile {
+  primaryEmail: string | null;
+  backupEmail: string | null;
+  updatedAt: number;
+}
+
+export interface BackupEmailMapping {
+  backupEmail: string;
+  primaryUid: string;
+  primaryEmail: string;
+  updatedAt: number;
 }
 
 export interface ExportedApp {

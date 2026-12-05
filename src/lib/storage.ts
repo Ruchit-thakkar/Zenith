@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -17,13 +18,17 @@ import {
   isSafeHttpUrl,
   isSafeIconUrl,
   normalizeAndValidateUrl,
+  normalizeEmail,
   validateAppName,
+  validateBackupEmail,
 } from "@/lib/validation";
 import type {
   AppRecord,
+  BackupEmailMapping,
   LockConfig,
   OpenMode,
   UserPreferences,
+  UserProfile,
   ZenithExportPayload,
   ZenithSettings,
 } from "@/types/zenith";
@@ -43,6 +48,8 @@ export const DEFAULT_LOCK_CONFIG: LockConfig = {
   method: "none",
   salt: null,
   hash: null,
+  fallbackPinSalt: null,
+  fallbackPinHash: null,
   webAuthnCredentialId: null,
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   failedAttempts: 0,
@@ -53,13 +60,82 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   ...DEFAULT_SETTINGS,
   lockEnabled: false,
   lockType: "none",
+  securityType: "none",
   lockSalt: null,
   lockHash: null,
+  patternHash: null,
+  fallbackPinSalt: null,
+  fallbackPinHash: null,
   webAuthnCredentialId: null,
   idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
   failedAttempts: 0,
   lockedUntil: null,
 };
+
+const SECURITY_CACHE_PREFIX = "zenith.security.cache.";
+
+function securityCacheKey(uid: string): string {
+  return `${SECURITY_CACHE_PREFIX}${uid}`;
+}
+
+export function getCachedLockConfig(uid: string): LockConfig | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(securityCacheKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LockConfig>;
+    const method =
+      parsed.method === "pin" ||
+      parsed.method === "pattern" ||
+      parsed.method === "biometric" ||
+      parsed.method === "none"
+        ? parsed.method
+        : "none";
+    return {
+      lockEnabled: Boolean(parsed.lockEnabled && method !== "none"),
+      method,
+      salt: typeof parsed.salt === "string" ? parsed.salt : null,
+      hash: typeof parsed.hash === "string" ? parsed.hash : null,
+      fallbackPinSalt:
+        typeof parsed.fallbackPinSalt === "string" ? parsed.fallbackPinSalt : null,
+      fallbackPinHash:
+        typeof parsed.fallbackPinHash === "string" ? parsed.fallbackPinHash : null,
+      webAuthnCredentialId:
+        typeof parsed.webAuthnCredentialId === "string"
+          ? parsed.webAuthnCredentialId
+          : null,
+      idleTimeoutMs:
+        typeof parsed.idleTimeoutMs === "number" && parsed.idleTimeoutMs >= 0
+          ? parsed.idleTimeoutMs
+          : DEFAULT_IDLE_TIMEOUT_MS,
+      failedAttempts:
+        typeof parsed.failedAttempts === "number" && parsed.failedAttempts >= 0
+          ? parsed.failedAttempts
+          : 0,
+      lockedUntil: typeof parsed.lockedUntil === "number" ? parsed.lockedUntil : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedLockConfig(uid: string, config: LockConfig): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(securityCacheKey(uid), JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearCachedLockConfig(uid: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(securityCacheKey(uid));
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function requireDb() {
   if (!db) {
@@ -80,6 +156,14 @@ function preferencesDocRef(uid: string) {
   return doc(requireDb(), "users", uid, "settings", "preferences");
 }
 
+function userProfileDocRef(uid: string) {
+  return doc(requireDb(), "users", uid);
+}
+
+function backupEmailDocRef(normalizedEmail: string) {
+  return doc(requireDb(), "backupEmails", normalizedEmail);
+}
+
 export function extractSettingsFromPrefs(prefs: UserPreferences): ZenithSettings {
   return {
     theme: prefs.theme,
@@ -91,12 +175,18 @@ export function extractSettingsFromPrefs(prefs: UserPreferences): ZenithSettings
 }
 
 export function extractLockConfigFromPrefs(prefs: UserPreferences): LockConfig {
-  const method = prefs.lockEnabled ? prefs.lockType : "none";
+  const rawMethod = prefs.securityType !== "none" ? prefs.securityType : prefs.lockType;
+  const method = prefs.lockEnabled ? rawMethod : "none";
+  const resolvedHash =
+    method === "pattern" ? (prefs.patternHash ?? prefs.lockHash) : prefs.lockHash;
+
   return {
     lockEnabled: prefs.lockEnabled && method !== "none",
     method,
     salt: prefs.lockSalt,
-    hash: prefs.lockHash,
+    hash: resolvedHash,
+    fallbackPinSalt: prefs.fallbackPinSalt,
+    fallbackPinHash: prefs.fallbackPinHash,
     webAuthnCredentialId: prefs.webAuthnCredentialId,
     idleTimeoutMs: prefs.idleTimeoutMs,
     failedAttempts: prefs.failedAttempts,
@@ -104,19 +194,30 @@ export function extractLockConfigFromPrefs(prefs: UserPreferences): LockConfig {
   };
 }
 
+function parseLockMethod(val: unknown): LockConfig["method"] {
+  if (val === "pin" || val === "pattern" || val === "biometric" || val === "none") {
+    return val;
+  }
+  return "none";
+}
+
 function normalizePreferences(raw: Record<string, unknown> | undefined): UserPreferences {
   if (!raw) return DEFAULT_USER_PREFERENCES;
 
-  const lockType =
-    raw.lockType === "pin" ||
-    raw.lockType === "pattern" ||
-    raw.lockType === "biometric" ||
-    raw.lockType === "none"
-      ? raw.lockType
-      : "none";
+  const parsedType =
+    raw.securityType !== undefined
+      ? parseLockMethod(raw.securityType)
+      : parseLockMethod(raw.lockType);
 
   const lockEnabled =
-    typeof raw.lockEnabled === "boolean" ? raw.lockEnabled && lockType !== "none" : lockType !== "none";
+    typeof raw.lockEnabled === "boolean"
+      ? raw.lockEnabled && parsedType !== "none"
+      : parsedType !== "none";
+
+  const effectiveType = lockEnabled ? parsedType : "none";
+  const lockHash = typeof raw.lockHash === "string" ? raw.lockHash : null;
+  const patternHash =
+    typeof raw.patternHash === "string" ? raw.patternHash : effectiveType === "pattern" ? lockHash : null;
 
   return {
     theme:
@@ -140,9 +241,15 @@ function normalizePreferences(raw: Record<string, unknown> | undefined): UserPre
         ? raw.schemaVersion
         : DEFAULT_SETTINGS.schemaVersion,
     lockEnabled,
-    lockType: lockEnabled ? lockType : "none",
+    lockType: effectiveType,
+    securityType: effectiveType,
     lockSalt: typeof raw.lockSalt === "string" ? raw.lockSalt : null,
-    lockHash: typeof raw.lockHash === "string" ? raw.lockHash : null,
+    lockHash,
+    patternHash,
+    fallbackPinSalt:
+      typeof raw.fallbackPinSalt === "string" ? raw.fallbackPinSalt : null,
+    fallbackPinHash:
+      typeof raw.fallbackPinHash === "string" ? raw.fallbackPinHash : null,
     webAuthnCredentialId:
       typeof raw.webAuthnCredentialId === "string" ? raw.webAuthnCredentialId : null,
     idleTimeoutMs:
@@ -158,7 +265,10 @@ function normalizePreferences(raw: Record<string, unknown> | undefined): UserPre
 }
 
 function docToAppRecord(id: string, raw: Record<string, unknown>): AppRecord {
-  const url = typeof raw.url === "string" && isSafeHttpUrl(raw.url) ? raw.url : "https://example.com";
+  const url =
+    typeof raw.url === "string" && isSafeHttpUrl(raw.url)
+      ? raw.url
+      : "https://example.com";
   const iconUrl =
     typeof raw.iconUrl === "string" && isSafeIconUrl(raw.iconUrl) ? raw.iconUrl : null;
 
@@ -208,12 +318,159 @@ export function subscribeToPreferences(
       const normalized = normalizePreferences(
         snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : undefined
       );
+      setCachedLockConfig(uid, extractLockConfigFromPrefs(normalized));
       onData(normalized);
     },
     (error) => {
       onError?.(error);
     }
   );
+}
+
+export function subscribeToUserProfile(
+  uid: string,
+  onData: (profile: UserProfile) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  return onSnapshot(
+    userProfileDocRef(uid),
+    (snapshot) => {
+      const raw = snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : {};
+      onData({
+        primaryEmail: typeof raw.primaryEmail === "string" ? raw.primaryEmail : null,
+        backupEmail: typeof raw.backupEmail === "string" ? raw.backupEmail : null,
+        updatedAt: typeof raw.updatedAt === "number" ? raw.updatedAt : Date.now(),
+      });
+    },
+    (error) => {
+      onError?.(error);
+    }
+  );
+}
+
+export interface WorkspaceResolution {
+  workspaceUid: string;
+  primaryEmail: string | null;
+  isBackupSession: boolean;
+}
+
+export async function resolveWorkspaceForUser(
+  authUid: string,
+  authEmail: string | null
+): Promise<WorkspaceResolution> {
+  const normalized = authEmail ? normalizeEmail(authEmail) : null;
+  if (normalized) {
+    try {
+      const mappingSnap = await getDoc(backupEmailDocRef(normalized));
+      if (mappingSnap.exists()) {
+        const data = mappingSnap.data() as Partial<BackupEmailMapping>;
+        if (typeof data.primaryUid === "string" && data.primaryUid.length > 0) {
+          return {
+            workspaceUid: data.primaryUid,
+            primaryEmail:
+              typeof data.primaryEmail === "string" ? data.primaryEmail : normalized,
+            isBackupSession: data.primaryUid !== authUid,
+          };
+        }
+      }
+    } catch {
+      // Fall back to user's own uid if lookup is unavailable
+    }
+  }
+
+  // Ensure primary user doc stores primaryEmail for future backup-email resolution
+  if (normalized) {
+    try {
+      await setDoc(
+        userProfileDocRef(authUid),
+        { primaryEmail: normalized, updatedAt: Date.now() },
+        { merge: true }
+      );
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return {
+    workspaceUid: authUid,
+    primaryEmail: normalized,
+    isBackupSession: false,
+  };
+}
+
+export async function saveBackupEmail(
+  primaryUid: string,
+  primaryEmail: string | null,
+  nextBackupEmailRaw: string,
+  previousBackupEmail: string | null
+): Promise<string> {
+  const check = validateBackupEmail(nextBackupEmailRaw, primaryEmail);
+  if (!check.valid) {
+    throw new Error(check.error ?? "Invalid backup email.");
+  }
+
+  const nextEmail = check.value;
+  const firestore = requireDb();
+
+  // Prevent overwriting a backup email already claimed by a different account
+  const targetSnap = await getDoc(backupEmailDocRef(nextEmail));
+  if (targetSnap.exists()) {
+    const existing = targetSnap.data() as Partial<BackupEmailMapping>;
+    if (existing.primaryUid && existing.primaryUid !== primaryUid) {
+      throw new Error("This email is already registered as a backup for another account.");
+    }
+  }
+
+  const batch = writeBatch(firestore);
+  const now = Date.now();
+
+  if (previousBackupEmail && normalizeEmail(previousBackupEmail) !== nextEmail) {
+    batch.delete(backupEmailDocRef(normalizeEmail(previousBackupEmail)));
+  }
+
+  batch.set(
+    userProfileDocRef(primaryUid),
+    {
+      ...(primaryEmail ? { primaryEmail: normalizeEmail(primaryEmail) } : {}),
+      backupEmail: nextEmail,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  batch.set(backupEmailDocRef(nextEmail), {
+    backupEmail: nextEmail,
+    primaryUid,
+    primaryEmail: primaryEmail ? normalizeEmail(primaryEmail) : "",
+    updatedAt: now,
+  });
+
+  await batch.commit();
+  return nextEmail;
+}
+
+export async function removeBackupEmail(
+  primaryUid: string,
+  currentBackupEmail: string | null
+): Promise<void> {
+  const firestore = requireDb();
+  const batch = writeBatch(firestore);
+  const now = Date.now();
+
+  if (currentBackupEmail) {
+    batch.delete(backupEmailDocRef(normalizeEmail(currentBackupEmail)));
+  }
+
+  batch.set(
+    userProfileDocRef(primaryUid),
+    {
+      backupEmail: null,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  await batch.commit();
 }
 
 // ---------- Preferences & Lock Writes ----------
@@ -230,22 +487,46 @@ export async function saveLockConfig(
   patch: Partial<LockConfig>
 ): Promise<void> {
   const firestorePatch: Partial<UserPreferences> = {};
+
   if (patch.method !== undefined) {
     firestorePatch.lockType = patch.method;
+    firestorePatch.securityType = patch.method;
     firestorePatch.lockEnabled = patch.method !== "none";
   }
   if (patch.lockEnabled !== undefined) {
     firestorePatch.lockEnabled = patch.lockEnabled;
-    if (!patch.lockEnabled) firestorePatch.lockType = "none";
+    if (!patch.lockEnabled) {
+      firestorePatch.lockType = "none";
+      firestorePatch.securityType = "none";
+    }
   }
   if (patch.salt !== undefined) firestorePatch.lockSalt = patch.salt;
-  if (patch.hash !== undefined) firestorePatch.lockHash = patch.hash;
+  if (patch.hash !== undefined) {
+    firestorePatch.lockHash = patch.hash;
+    if (patch.method === "pattern") {
+      firestorePatch.patternHash = patch.hash;
+    } else if (patch.method) {
+      firestorePatch.patternHash = null;
+    }
+  }
+  if (patch.fallbackPinSalt !== undefined) {
+    firestorePatch.fallbackPinSalt = patch.fallbackPinSalt;
+  }
+  if (patch.fallbackPinHash !== undefined) {
+    firestorePatch.fallbackPinHash = patch.fallbackPinHash;
+  }
   if (patch.webAuthnCredentialId !== undefined) {
     firestorePatch.webAuthnCredentialId = patch.webAuthnCredentialId;
   }
-  if (patch.idleTimeoutMs !== undefined) firestorePatch.idleTimeoutMs = patch.idleTimeoutMs;
-  if (patch.failedAttempts !== undefined) firestorePatch.failedAttempts = patch.failedAttempts;
-  if (patch.lockedUntil !== undefined) firestorePatch.lockedUntil = patch.lockedUntil;
+  if (patch.idleTimeoutMs !== undefined) {
+    firestorePatch.idleTimeoutMs = patch.idleTimeoutMs;
+  }
+  if (patch.failedAttempts !== undefined) {
+    firestorePatch.failedAttempts = patch.failedAttempts;
+  }
+  if (patch.lockedUntil !== undefined) {
+    firestorePatch.lockedUntil = patch.lockedUntil;
+  }
 
   await setDoc(preferencesDocRef(uid), firestorePatch, { merge: true });
 }
@@ -369,9 +650,6 @@ export async function updateAppIcon(
   });
 }
 
-/**
- * Writes new orderIndex values for all affected apps in a single Firestore batch.
- */
 export async function reorderAppsTransaction(
   uid: string,
   orderedApps: AppRecord[]
@@ -510,7 +788,6 @@ export async function importData(
     };
   }
 
-  // Merge mode: skip duplicate canonical URLs
   const existingUrls = new Set(
     currentApps.map((a) => canonicalizeUrlForDuplicateCheck(a.url))
   );
@@ -554,11 +831,23 @@ export async function importData(
   };
 }
 
-export async function deleteAllData(uid: string): Promise<void> {
+export async function deleteAllData(
+  uid: string,
+  currentBackupEmail?: string | null
+): Promise<void> {
   const firestore = requireDb();
   const batch = writeBatch(firestore);
   const snapshot = await getDocs(appsCollectionRef(uid));
   snapshot.docs.forEach((d) => batch.delete(d.ref));
   batch.set(preferencesDocRef(uid), DEFAULT_USER_PREFERENCES);
+  if (currentBackupEmail) {
+    batch.delete(backupEmailDocRef(normalizeEmail(currentBackupEmail)));
+  }
+  batch.set(
+    userProfileDocRef(uid),
+    { backupEmail: null, updatedAt: Date.now() },
+    { merge: true }
+  );
   await batch.commit();
+  clearCachedLockConfig(uid);
 }

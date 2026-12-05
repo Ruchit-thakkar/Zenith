@@ -1,23 +1,35 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_LOCK_CONFIG,
   DEFAULT_SETTINGS,
   DEFAULT_USER_PREFERENCES,
   buildExportPayload,
+  clearCachedLockConfig,
   extractLockConfigFromPrefs,
   extractSettingsFromPrefs,
+  getCachedLockConfig,
+  setCachedLockConfig,
 } from "@/lib/storage";
 import type { AppRecord, UserPreferences } from "@/types/zenith";
 
-describe("Firestore storage helpers", () => {
-  it("extracts settings and lock config from UserPreferences", () => {
+describe("Firestore storage & security cache helpers", () => {
+  beforeEach(() => {
+    clearCachedLockConfig("user-1");
+  });
+
+  it("extracts pattern and fallback PIN config from UserPreferences", () => {
     const prefs: UserPreferences = {
       ...DEFAULT_USER_PREFERENCES,
       theme: "light",
       logoVariant: "cosmic",
       lockEnabled: true,
-      lockType: "pin",
+      lockType: "pattern",
+      securityType: "pattern",
       lockSalt: "salt-val",
       lockHash: "hash-val",
+      patternHash: "pattern-hash-val",
+      fallbackPinSalt: "fb-salt",
+      fallbackPinHash: "fb-hash",
     };
 
     const settings = extractSettingsFromPrefs(prefs);
@@ -26,19 +38,28 @@ describe("Firestore storage helpers", () => {
 
     const lock = extractLockConfigFromPrefs(prefs);
     expect(lock.lockEnabled).toBe(true);
-    expect(lock.method).toBe("pin");
+    expect(lock.method).toBe("pattern");
     expect(lock.salt).toBe("salt-val");
-    expect(lock.hash).toBe("hash-val");
+    expect(lock.hash).toBe("pattern-hash-val");
+    expect(lock.fallbackPinSalt).toBe("fb-salt");
+    expect(lock.fallbackPinHash).toBe("fb-hash");
   });
 
-  it("disables lock method when lockEnabled is false", () => {
-    const lock = extractLockConfigFromPrefs({
-      ...DEFAULT_USER_PREFERENCES,
-      lockEnabled: false,
-      lockType: "pin",
-    });
-    expect(lock.lockEnabled).toBe(false);
-    expect(lock.method).toBe("none");
+  it("caches lock config in localStorage for instant lock checks", () => {
+    const cfg = {
+      ...DEFAULT_LOCK_CONFIG,
+      lockEnabled: true,
+      method: "biometric" as const,
+      webAuthnCredentialId: "cred-url-123",
+    };
+    setCachedLockConfig("user-1", cfg);
+    const loaded = getCachedLockConfig("user-1");
+    expect(loaded?.lockEnabled).toBe(true);
+    expect(loaded?.method).toBe("biometric");
+    expect(loaded?.webAuthnCredentialId).toBe("cred-url-123");
+
+    clearCachedLockConfig("user-1");
+    expect(getCachedLockConfig("user-1")).toBeNull();
   });
 
   it("builds versioned export payload from current Firestore state", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 
 interface PatternGridProps {
   disabled?: boolean;
@@ -20,7 +20,7 @@ const NODE_COORDS: Array<{ x: number; y: number }> = [
   { x: 250, y: 250 },
 ];
 
-const HIT_RADIUS = 32;
+const HIT_RADIUS = 34;
 
 export function PatternGrid({
   disabled = false,
@@ -30,7 +30,10 @@ export function PatternGrid({
   const [nodes, setNodes] = useState<number[]>([]);
   const [dragging, setDragging] = useState(false);
   const [pointerPos, setPointerPos] = useState<{ x: number; y: number } | null>(null);
+
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const nodesRef = useRef<number[]>([]);
+  const draggingRef = useRef(false);
 
   const getSvgPoint = useCallback((clientX: number, clientY: number) => {
     const svg = svgRef.current;
@@ -43,7 +46,7 @@ export function PatternGrid({
     };
   }, []);
 
-  const hitTestNode = useCallback((pt: { x: number; y: number }): number | null => {
+  const hitTestNodeByCoords = useCallback((pt: { x: number; y: number }): number | null => {
     for (let i = 0; i < NODE_COORDS.length; i++) {
       const dx = pt.x - NODE_COORDS[i].x;
       const dy = pt.y - NODE_COORDS[i].y;
@@ -54,48 +57,88 @@ export function PatternGrid({
     return null;
   }, []);
 
-  const appendNodeIfNew = useCallback((nodeIdx: number) => {
-    setNodes((prev) => (prev.includes(nodeIdx) ? prev : [...prev, nodeIdx]));
+  const hitTestNodeFromDom = useCallback((clientX: number, clientY: number): number | null => {
+    if (typeof document === "undefined" || typeof document.elementFromPoint !== "function") {
+      return null;
+    }
+    const el = document.elementFromPoint(clientX, clientY);
+    const nodeEl = el?.closest?.("[data-pattern-node]") as HTMLElement | SVGElement | null;
+    const rawIdx = nodeEl?.getAttribute("data-pattern-node");
+    if (rawIdx !== null && rawIdx !== undefined) {
+      const idx = Number(rawIdx);
+      if (Number.isInteger(idx) && idx >= 0 && idx <= 8) return idx;
+    }
+    return null;
   }, []);
 
-  const finishGesture = useCallback(
-    (finalNodes: number[]) => {
-      setDragging(false);
-      setPointerPos(null);
-      if (finalNodes.length > 0) {
-        onComplete(finalNodes);
-        setNodes([]);
-      }
+  const appendNode = useCallback((nodeIdx: number) => {
+    if (nodesRef.current.includes(nodeIdx)) return;
+    const next = [...nodesRef.current, nodeIdx];
+    nodesRef.current = next;
+    setNodes(next);
+  }, []);
+
+  const startGesture = useCallback(
+    (clientX: number, clientY: number, initialNode?: number | null) => {
+      if (disabled) return;
+      draggingRef.current = true;
+      setDragging(true);
+
+      const pt = getSvgPoint(clientX, clientY);
+      setPointerPos(pt);
+
+      const hit =
+        initialNode !== undefined && initialNode !== null
+          ? initialNode
+          : (hitTestNodeFromDom(clientX, clientY) ?? (pt ? hitTestNodeByCoords(pt) : null));
+
+      const initial = hit !== null ? [hit] : [];
+      nodesRef.current = initial;
+      setNodes(initial);
     },
-    [onComplete]
+    [disabled, getSvgPoint, hitTestNodeByCoords, hitTestNodeFromDom]
   );
 
-  const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    const pt = getSvgPoint(e.clientX, e.clientY);
-    if (!pt) return;
-    setDragging(true);
-    setPointerPos(pt);
-    const hit = hitTestNode(pt);
-    setNodes(hit !== null ? [hit] : []);
-  };
+  const moveGesture = useCallback(
+    (clientX: number, clientY: number) => {
+      if (!draggingRef.current || disabled) return;
+      const pt = getSvgPoint(clientX, clientY);
+      if (pt) setPointerPos(pt);
 
-  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!dragging || disabled) return;
-    const pt = getSvgPoint(e.clientX, e.clientY);
-    if (!pt) return;
-    setPointerPos(pt);
-    const hit = hitTestNode(pt);
-    if (hit !== null) {
-      appendNodeIfNew(hit);
+      const hit =
+        hitTestNodeFromDom(clientX, clientY) ?? (pt ? hitTestNodeByCoords(pt) : null);
+      if (hit !== null) {
+        appendNode(hit);
+      }
+    },
+    [appendNode, disabled, getSvgPoint, hitTestNodeByCoords, hitTestNodeFromDom]
+  );
+
+  const endGesture = useCallback(() => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
+    setPointerPos(null);
+
+    const captured = [...nodesRef.current];
+    nodesRef.current = [];
+    setNodes([]);
+
+    if (captured.length > 0) {
+      onComplete(captured);
     }
-  };
+  }, [onComplete]);
 
-  const handlePointerUp = () => {
-    if (!dragging) return;
-    finishGesture(nodes);
-  };
+  // Global mouseup safety so releasing outside the SVG grid still completes the gesture
+  useEffect(() => {
+    const onWindowMouseUp = () => {
+      if (draggingRef.current) {
+        endGesture();
+      }
+    };
+    window.addEventListener("mouseup", onWindowMouseUp);
+    return () => window.removeEventListener("mouseup", onWindowMouseUp);
+  }, [endGesture]);
 
   const polylinePoints = nodes
     .map((idx) => `${NODE_COORDS[idx].x},${NODE_COORDS[idx].y}`)
@@ -110,10 +153,30 @@ export function PatternGrid({
         viewBox="0 0 300 300"
         role="application"
         aria-label={label}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        style={{ touchAction: "none" }}
+        onMouseDown={(e) => {
+          e.preventDefault();
+          startGesture(e.clientX, e.clientY);
+        }}
+        onMouseMove={(e) => moveGesture(e.clientX, e.clientY)}
+        onMouseUp={() => endGesture()}
+        onTouchStart={(e) => {
+          if (disabled) return;
+          e.preventDefault();
+          const touch = e.touches[0];
+          if (touch) startGesture(touch.clientX, touch.clientY);
+        }}
+        onTouchMove={(e) => {
+          if (!draggingRef.current || disabled) return;
+          e.preventDefault();
+          const touch = e.touches[0];
+          if (touch) moveGesture(touch.clientX, touch.clientY);
+        }}
+        onTouchEnd={(e) => {
+          e.preventDefault();
+          endGesture();
+        }}
+        onTouchCancel={() => endGesture()}
         className={`h-60 w-60 touch-none select-none rounded-2xl border border-[var(--border)] bg-[var(--surface)] ${
           disabled ? "opacity-50 pointer-events-none" : "cursor-pointer"
         }`}
@@ -145,7 +208,27 @@ export function PatternGrid({
         {NODE_COORDS.map((coord, idx) => {
           const active = nodes.includes(idx);
           return (
-            <g key={idx}>
+            <g
+              key={idx}
+              data-pattern-node={idx}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                startGesture(e.clientX, e.clientY, idx);
+              }}
+              onMouseEnter={() => {
+                if (draggingRef.current && !disabled) {
+                  appendNode(idx);
+                }
+              }}
+            >
+              <circle
+                cx={coord.x}
+                cy={coord.y}
+                r={34}
+                fill="transparent"
+                data-pattern-node={idx}
+              />
               <circle
                 cx={coord.x}
                 cy={coord.y}
@@ -154,12 +237,14 @@ export function PatternGrid({
                 fillOpacity={active ? 0.18 : 1}
                 stroke={active ? "var(--accent)" : "var(--border)"}
                 strokeWidth={active ? 2.5 : 2}
+                data-pattern-node={idx}
               />
               <circle
                 cx={coord.x}
                 cy={coord.y}
                 r={6}
                 fill={active ? "var(--accent)" : "var(--text-secondary)"}
+                data-pattern-node={idx}
               />
             </g>
           );

@@ -8,6 +8,7 @@ import {
   normalizeAndValidateUrl,
   reorderByIndices,
   validateAppName,
+  validateBackupEmail,
   validateIconFile,
   validateImportPayload,
 } from "@/lib/validation";
@@ -33,6 +34,21 @@ describe("validateAppName", () => {
   it("rejects empty or > 40 char names", () => {
     expect(validateAppName("   ").valid).toBe(false);
     expect(validateAppName("a".repeat(41)).valid).toBe(false);
+  });
+});
+
+describe("validateBackupEmail", () => {
+  it("normalizes valid backup email and rejects primary email match", () => {
+    expect(validateBackupEmail("  Backup@Example.COM ", "primary@example.com")).toEqual({
+      valid: true,
+      value: "backup@example.com",
+    });
+
+    const same = validateBackupEmail("PRIMARY@example.com", "primary@example.com");
+    expect(same.valid).toBe(false);
+    expect(same.error).toContain("primary account email");
+
+    expect(validateBackupEmail("not-an-email", "primary@example.com").valid).toBe(false);
   });
 });
 

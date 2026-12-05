@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { Fingerprint } from "lucide-react";
+import { Fingerprint, KeyRound } from "lucide-react";
 import { PatternGrid } from "@/components/PatternGrid";
 import { PinKeypad } from "@/components/PinKeypad";
 import { ZenithLogo } from "@/components/ZenithLogo";
@@ -20,7 +20,10 @@ export function LockScreen() {
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [useFallbackPin, setUseFallbackPin] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+
+  const hasFallbackPin = Boolean(lockConfig.fallbackPinSalt && lockConfig.fallbackPinHash);
 
   const lockoutRemainingMs =
     lockConfig.lockedUntil && lockConfig.lockedUntil > now
@@ -64,15 +67,24 @@ export function LockScreen() {
   const handlePinComplete = useCallback(
     async (candidate: string) => {
       if (isLockedOut || verifying) return;
-      if (!lockConfig.salt || !lockConfig.hash) return;
+      const salt =
+        lockConfig.method === "biometric"
+          ? lockConfig.fallbackPinSalt
+          : lockConfig.salt;
+      const hash =
+        lockConfig.method === "biometric"
+          ? lockConfig.fallbackPinHash
+          : lockConfig.hash;
+      if (!salt || !hash) return;
 
       setVerifying(true);
       setError(null);
       try {
-        const ok = await verifySecret(candidate, lockConfig.salt, lockConfig.hash);
+        const ok = await verifySecret(candidate, salt, hash);
         if (ok) {
           void updateLockConfig({ failedAttempts: 0, lockedUntil: null });
           setPin("");
+          setUseFallbackPin(false);
           unlockSession();
         } else {
           setPin("");
@@ -82,7 +94,18 @@ export function LockScreen() {
         setVerifying(false);
       }
     },
-    [isLockedOut, verifying, lockConfig.salt, lockConfig.hash, updateLockConfig, unlockSession, recordFailure]
+    [
+      isLockedOut,
+      verifying,
+      lockConfig.method,
+      lockConfig.salt,
+      lockConfig.hash,
+      lockConfig.fallbackPinSalt,
+      lockConfig.fallbackPinHash,
+      updateLockConfig,
+      unlockSession,
+      recordFailure,
+    ]
   );
 
   const handlePatternComplete = useCallback(
@@ -112,7 +135,15 @@ export function LockScreen() {
         setVerifying(false);
       }
     },
-    [isLockedOut, verifying, lockConfig.salt, lockConfig.hash, updateLockConfig, unlockSession, recordFailure]
+    [
+      isLockedOut,
+      verifying,
+      lockConfig.salt,
+      lockConfig.hash,
+      updateLockConfig,
+      unlockSession,
+      recordFailure,
+    ]
   );
 
   const handleBiometricUnlock = useCallback(async () => {
@@ -133,6 +164,10 @@ export function LockScreen() {
     }
   }, [verifying, lockConfig.webAuthnCredentialId, unlockSession]);
 
+  const showPinPad =
+    lockConfig.method === "pin" ||
+    (lockConfig.method === "biometric" && useFallbackPin && hasFallbackPin);
+
   return (
     <main className="min-h-dvh w-full flex flex-col items-center justify-center bg-[var(--bg)] px-4 py-8">
       <div className="w-full max-w-xs flex flex-col items-center text-center">
@@ -141,13 +176,15 @@ export function LockScreen() {
           Zenith
         </h1>
         <p className="mt-1 text-[14px] text-[var(--text-secondary)]">
-          {lockConfig.method === "pin" && "Enter your 4-digit PIN"}
+          {showPinPad && "Enter your 4-digit PIN"}
           {lockConfig.method === "pattern" && "Draw your unlock pattern"}
-          {lockConfig.method === "biometric" && "Verify your identity to unlock"}
+          {lockConfig.method === "biometric" &&
+            !useFallbackPin &&
+            "Verify your identity to unlock"}
         </p>
 
-        <div className="mt-6 w-full flex flex-col items-center">
-          {lockConfig.method === "pin" && (
+        <div className="mt-6 w-full flex flex-col items-center gap-4">
+          {showPinPad && (
             <PinKeypad
               value={pin}
               disabled={isLockedOut || verifying}
@@ -163,7 +200,7 @@ export function LockScreen() {
             />
           )}
 
-          {lockConfig.method === "biometric" && (
+          {lockConfig.method === "biometric" && !useFallbackPin && (
             <button
               type="button"
               disabled={verifying}
@@ -172,6 +209,23 @@ export function LockScreen() {
             >
               <Fingerprint className="h-5 w-5" aria-hidden="true" />
               <span>{verifying ? "Verifying..." : "Unlock with biometrics"}</span>
+            </button>
+          )}
+
+          {lockConfig.method === "biometric" && hasFallbackPin && (
+            <button
+              type="button"
+              onClick={() => {
+                setPin("");
+                setError(null);
+                setUseFallbackPin((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-label)] hover:underline"
+            >
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {useFallbackPin ? "Back to biometric unlock" : "Use fallback PIN"}
+              </span>
             </button>
           )}
         </div>

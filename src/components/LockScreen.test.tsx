@@ -54,6 +54,15 @@ vi.mock("@/lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/storage")>();
   return {
     ...actual,
+    resolveWorkspaceForUser: async (uid: string, email: string | null) => ({
+      workspaceUid: uid,
+      primaryEmail: email,
+      isBackupSession: false,
+    }),
+    subscribeToUserProfile: (_uid: string, onData: (p: { primaryEmail: string | null; backupEmail: string | null; updatedAt: number }) => void) => {
+      onData({ primaryEmail: "user@zenith.app", backupEmail: null, updatedAt: 1000 });
+      return () => {};
+    },
     subscribeToApps: (_uid: string, onData: (a: AppRecord[]) => void) => {
       onData([
         {
@@ -85,6 +94,7 @@ import { DEFAULT_USER_PREFERENCES } from "@/lib/storage";
 
 describe("LockScreen & AppShell privacy gate", () => {
   beforeEach(async () => {
+    window.localStorage.clear();
     const { salt, hash } = await hashSecret("2580");
     mockState.setInitialPrefs({
       ...DEFAULT_USER_PREFERENCES,

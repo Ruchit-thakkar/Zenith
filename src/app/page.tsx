@@ -1,14 +1,22 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { Plus } from "lucide-react";
 import { AppGrid } from "@/components/AppGrid";
 import { useZenith } from "@/components/ZenithProvider";
+import { filterApps } from "@/lib/validation";
 
 const SKELETON_COUNT = 8;
 
 export default function HomePage() {
-  const { apps, appsLoading, openAddModal } = useZenith();
+  const { apps, appsLoading, searchQuery, setSearchQuery, openAddModal } = useZenith();
+
+  const filteredApps = useMemo(
+    () => filterApps(apps, searchQuery),
+    [apps, searchQuery]
+  );
+  const trimmedQuery = searchQuery.trim();
+  const isFiltering = trimmedQuery.length > 0;
 
   if (appsLoading) {
     return (
@@ -46,10 +54,40 @@ export default function HomePage() {
     );
   }
 
+  if (isFiltering && filteredApps.length === 0) {
+    return (
+      <section className="flex min-h-[45dvh] flex-col items-center justify-center text-center px-4">
+        <h1 className="text-[20px] font-semibold text-[var(--text-primary)]">
+          No results for &ldquo;{trimmedQuery}&rdquo;
+        </h1>
+        <p className="mt-2 max-w-sm text-[14px] text-[var(--text-secondary)]">
+          No saved apps match your search. Add it as a new app or clear the filter.
+        </p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => openAddModal(trimmedQuery)}
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-[14px] font-semibold text-[var(--accent-text)]"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2.5} aria-hidden="true" />
+            <span>Add &ldquo;{trimmedQuery}&rdquo;</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchQuery("")}
+            className="rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 text-[14px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Clear search
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section aria-label="Saved web apps">
-      <h1 className="sr-only">Home</h1>
-      <AppGrid apps={apps} allowReorder />
+      <h1 className="sr-only">Zenith Launcher</h1>
+      <AppGrid apps={filteredApps} allowReorder={!isFiltering} />
     </section>
   );
 }
