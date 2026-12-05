@@ -7,6 +7,7 @@ import {
   moveAppToTop,
   normalizeAndValidateUrl,
   reorderByIndices,
+  sortApps,
   validateAppName,
   validateBackupEmail,
   validateIconFile,
@@ -144,6 +145,21 @@ describe("filterApps", () => {
     expect(filterApps(apps, "nextjs.org")).toHaveLength(1);
     expect(filterApps(apps, "")).toHaveLength(2);
     expect(filterApps(apps, "nomatch")).toHaveLength(0);
+  });
+});
+
+describe("sortApps", () => {
+  const apps = [
+    makeApp({ id: "1", name: "Linear", url: "https://linear.app", orderIndex: 0, createdAt: 1000 }),
+    makeApp({ id: "2", name: "Alpha", url: "https://alpha.app", orderIndex: 1, createdAt: 3000 }),
+    makeApp({ id: "3", name: "Zed", url: "https://zed.dev", orderIndex: 2, createdAt: 2000 }),
+  ];
+
+  it("sorts by default, latest, A to Z, and Z to A", () => {
+    expect(sortApps(apps, "default").map((a) => a.name)).toEqual(["Linear", "Alpha", "Zed"]);
+    expect(sortApps(apps, "latest").map((a) => a.name)).toEqual(["Alpha", "Zed", "Linear"]);
+    expect(sortApps(apps, "az").map((a) => a.name)).toEqual(["Alpha", "Linear", "Zed"]);
+    expect(sortApps(apps, "za").map((a) => a.name)).toEqual(["Zed", "Linear", "Alpha"]);
   });
 });
 

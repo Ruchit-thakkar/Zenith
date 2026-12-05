@@ -2,13 +2,20 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Moon, Search, Sun, X } from "lucide-react";
+import { Check, Moon, Search, SlidersHorizontal, Sun, X } from "lucide-react";
 import { AppTileIcon } from "@/components/AppTileIcon";
 import { ZenithLogo } from "@/components/ZenithLogo";
 import { useZenith } from "@/components/ZenithProvider";
-import { filterApps } from "@/lib/validation";
+import { filterApps, sortApps, type AppSortMode } from "@/lib/validation";
 
 const SKELETON_COUNT = 8;
+
+const SORT_OPTIONS: Array<{ value: AppSortMode; label: string }> = [
+  { value: "default", label: "Default" },
+  { value: "latest", label: "Latest" },
+  { value: "az", label: "A to Z" },
+  { value: "za", label: "Z to A" },
+];
 
 export function PublicDirectory() {
   const {
@@ -23,7 +30,11 @@ export function PublicDirectory() {
   } = useZenith();
 
   const [query, setQuery] = useState("");
+  const [sortMode, setSortMode] = useState<AppSortMode>("default");
+  const [filterOpen, setFilterOpen] = useState(false);
+
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -33,6 +44,11 @@ export function PublicDirectory() {
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
         target?.isContentEditable;
+
+      if (e.key === "Escape" && filterOpen) {
+        setFilterOpen(false);
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -47,15 +63,28 @@ export function PublicDirectory() {
       }
     };
 
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, []);
+    const handlePointerDown = (e: PointerEvent) => {
+      if (filterMenuRef.current && !filterMenuRef.current.contains(e.target as Node)) {
+        setFilterOpen(false);
+      }
+    };
 
-  const filteredApps = useMemo(
-    () => filterApps(publicApps, query),
-    [publicApps, query]
-  );
+    window.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [filterOpen]);
+
+  const filteredApps = useMemo(() => {
+    const matched = filterApps(publicApps, query);
+    return sortApps(matched, sortMode);
+  }, [publicApps, query, sortMode]);
+
   const trimmedQuery = query.trim();
+  const activeSortLabel =
+    SORT_OPTIONS.find((opt) => opt.value === sortMode)?.label ?? "Default";
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--bg)] text-[var(--text-primary)]">
@@ -64,7 +93,10 @@ export function PublicDirectory() {
         <div className="mx-auto flex h-14 md:h-16 max-w-6xl items-center justify-between gap-3">
           <Link
             href="/"
-            onClick={() => setQuery("")}
+            onClick={() => {
+              setQuery("");
+              setSortMode("default");
+            }}
             className="flex items-center gap-2.5 rounded-lg py-1 pr-2 text-[var(--text-primary)] shrink-0"
           >
             <ZenithLogo size={30} variant={publicAppearance.logoVariant} />
@@ -90,9 +122,9 @@ export function PublicDirectory() {
 
       <main className="flex-1 min-w-0 px-4 py-6 md:px-8 md:py-8 pb-12">
         <div className="mx-auto w-full max-w-6xl space-y-6">
-          {/* Functional Real-Time Search Bar */}
-          <div className="mx-auto max-w-xl">
-            <div className="relative flex items-center">
+          {/* Search Bar + Filter Button */}
+          <div className="mx-auto flex max-w-2xl items-center gap-2.5">
+            <div className="relative flex flex-1 items-center">
               <Search
                 className="pointer-events-none absolute left-3.5 h-4 w-4 text-[var(--text-secondary)]"
                 aria-hidden="true"
@@ -118,6 +150,60 @@ export function PublicDirectory() {
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
+              )}
+            </div>
+
+            <div ref={filterMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={filterOpen}
+                aria-label={
+                  sortMode === "default"
+                    ? "Filter apps"
+                    : `Filter apps: ${activeSortLabel}`
+                }
+                onClick={() => setFilterOpen((prev) => !prev)}
+                className={`inline-flex h-[48px] items-center gap-2 rounded-xl border px-3.5 text-[14px] font-semibold transition-colors ${
+                  sortMode !== "default"
+                    ? "border-[var(--accent)] bg-[var(--surface)] text-[var(--accent-label)]"
+                    : "border-[var(--border)] bg-[var(--surface)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+                <span>{sortMode === "default" ? "Filter" : activeSortLabel}</span>
+              </button>
+
+              {filterOpen && (
+                <div
+                  role="menu"
+                  aria-label="Sort apps"
+                  className="absolute right-0 top-[54px] z-30 w-44 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-2xl"
+                >
+                  {SORT_OPTIONS.map((option) => {
+                    const selected = sortMode === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        onClick={() => {
+                          setSortMode(option.value);
+                          setFilterOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-[14px] transition-colors ${
+                          selected
+                            ? "bg-[var(--bg)] font-semibold text-[var(--accent-label)]"
+                            : "text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                        }`}
+                      >
+                        <span>{option.label}</span>
+                        {selected && <Check className="h-4 w-4" aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
             </div>
           </div>

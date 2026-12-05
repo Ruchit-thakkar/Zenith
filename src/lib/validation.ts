@@ -172,6 +172,24 @@ export function filterApps(apps: AppRecord[], query: string): AppRecord[] {
   });
 }
 
+export type AppSortMode = "default" | "latest" | "az" | "za";
+
+export function sortApps(apps: AppRecord[], mode: AppSortMode): AppRecord[] {
+  if (mode === "default") return apps;
+  const copy = [...apps];
+  if (mode === "latest") {
+    return copy.sort((a, b) => b.createdAt - a.createdAt || a.orderIndex - b.orderIndex);
+  }
+  if (mode === "az") {
+    return copy.sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+    );
+  }
+  return copy.sort((a, b) =>
+    b.name.localeCompare(a.name, undefined, { sensitivity: "base" })
+  );
+}
+
 export function normalizePositions(apps: AppRecord[]): AppRecord[] {
   return apps.map((app, index) => ({
     ...app,

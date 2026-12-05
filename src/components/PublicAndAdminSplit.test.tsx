@@ -130,6 +130,31 @@ describe("Public directory (/) and Admin dashboard (/admin/dashboard) split", ()
     expect(screen.getByText("Linear")).toBeInTheDocument();
     expect(screen.queryByText("GitHub")).not.toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(screen.getByText("GitHub")).toBeInTheDocument();
+
+    // Filter button sorts by Latest, A to Z, and Z to A
+    fireEvent.click(screen.getByRole("button", { name: "Filter apps" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "A to Z" }));
+    let labels = Array.from(document.querySelectorAll("section[aria-label='Web app directory'] span")).map(
+      (el) => el.textContent
+    );
+    expect(labels).toEqual(["GitHub", "Linear"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter apps: A to Z" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Z to A" }));
+    labels = Array.from(document.querySelectorAll("section[aria-label='Web app directory'] span")).map(
+      (el) => el.textContent
+    );
+    expect(labels).toEqual(["Linear", "GitHub"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter apps: Z to A" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Latest" }));
+    labels = Array.from(document.querySelectorAll("section[aria-label='Web app directory'] span")).map(
+      (el) => el.textContent
+    );
+    expect(labels).toEqual(["GitHub", "Linear"]);
+
     // Clicking an app opens its URL
     fireEvent.click(screen.getByRole("button", { name: "Linear" }));
     expect(openSpy).toHaveBeenCalledWith("https://linear.app", "_blank", "noopener,noreferrer");
