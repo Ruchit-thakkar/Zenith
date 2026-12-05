@@ -1,7 +1,25 @@
 const FETCH_TIMEOUT_MS = 3500;
 
-export function getThirdPartyFaviconUrl(hostname: string): string {
-  return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(hostname)}&sz=128`;
+export function extractBaseOrigin(inputUrl: string): string | null {
+  const trimmed = inputUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+      ? trimmed
+      : `https://${trimmed}`;
+    const parsed = new URL(withScheme);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function getThirdPartyFaviconUrl(targetUrlOrOrigin: string): string {
+  const origin = extractBaseOrigin(targetUrlOrOrigin) ?? targetUrlOrOrigin;
+  return `https://www.google.com/s2/favicons?domain_url=${encodeURIComponent(origin)}&sz=128`;
 }
 
 async function fetchWithTimeout(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
@@ -60,37 +78,39 @@ async function checkDirectImageReachable(url: string): Promise<boolean> {
 }
 
 /**
- * Resolves the highest-resolution icon URL for an app:
- * 1. Target origin's manifest.json icons (if CORS-allowed)
- * 2. /apple-touch-icon.png on target origin (if CORS-allowed)
- * 3. High-resolution Google s2/favicons endpoint (sz=128) when third-party favicons are enabled
+ * Resolves the highest-resolution icon URL using the extracted base origin
+ * (never a deep-link path), keeping the full targetUrl untouched for launching:
+ * 1. Base origin's manifest.json icons (if CORS-allowed)
+ * 2. Base origin's /apple-touch-icon.png or /favicon.ico (if CORS-allowed)
+ * 3. High-resolution Google s2/favicons endpoint (domain_url=origin, sz=128)
  * 4. null (monogram fallback)
  */
 export async function resolveAppIconUrl(
   targetUrl: string,
   allowThirdPartyFavicon: boolean
 ): Promise<string | null> {
-  let parsed: URL;
-  try {
-    parsed = new URL(targetUrl);
-  } catch {
+  const origin = extractBaseOrigin(targetUrl);
+  if (!origin) {
     return null;
   }
-
-  const origin = parsed.origin;
 
   const manifestIcon = await tryManifestIconUrl(origin);
   if (manifestIcon) {
     return manifestIcon;
   }
 
-  const appleTouch = `${origin}/apple-touch-icon.png`;
-  if (await checkDirectImageReachable(appleTouch)) {
-    return appleTouch;
+  const directCandidates = [
+    `${origin}/apple-touch-icon.png`,
+    `${origin}/favicon.ico`,
+  ];
+  for (const candidate of directCandidates) {
+    if (await checkDirectImageReachable(candidate)) {
+      return candidate;
+    }
   }
 
   if (allowThirdPartyFavicon) {
-    return getThirdPartyFaviconUrl(parsed.hostname);
+    return getThirdPartyFaviconUrl(origin);
   }
 
   return null;

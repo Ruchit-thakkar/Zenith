@@ -1,17 +1,19 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   onSnapshot,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+import { auth, db } from "@/lib/firebase";
 import {
   CURRENT_EXPORT_VERSION,
   canonicalizeUrlForDuplicateCheck,
@@ -45,9 +47,11 @@ export const DEFAULT_SETTINGS: ZenithSettings = {
 
 export const DEFAULT_LOCK_CONFIG: LockConfig = {
   lockEnabled: false,
+  biometricEnabled: false,
   method: "none",
   salt: null,
   hash: null,
+  fallbackType: null,
   fallbackPinSalt: null,
   fallbackPinHash: null,
   webAuthnCredentialId: null,
@@ -59,11 +63,13 @@ export const DEFAULT_LOCK_CONFIG: LockConfig = {
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   ...DEFAULT_SETTINGS,
   lockEnabled: false,
+  biometricEnabled: false,
   lockType: "none",
   securityType: "none",
   lockSalt: null,
   lockHash: null,
   patternHash: null,
+  fallbackType: null,
   fallbackPinSalt: null,
   fallbackPinHash: null,
   webAuthnCredentialId: null,
@@ -93,9 +99,16 @@ export function getCachedLockConfig(uid: string): LockConfig | null {
         : "none";
     return {
       lockEnabled: Boolean(parsed.lockEnabled && method !== "none"),
+      biometricEnabled: Boolean(parsed.biometricEnabled && method === "biometric"),
       method,
       salt: typeof parsed.salt === "string" ? parsed.salt : null,
       hash: typeof parsed.hash === "string" ? parsed.hash : null,
+      fallbackType:
+        parsed.fallbackType === "pin" || parsed.fallbackType === "pattern"
+          ? parsed.fallbackType
+          : typeof parsed.fallbackPinHash === "string"
+            ? "pin"
+            : null,
       fallbackPinSalt:
         typeof parsed.fallbackPinSalt === "string" ? parsed.fallbackPinSalt : null,
       fallbackPinHash:
@@ -179,12 +192,16 @@ export function extractLockConfigFromPrefs(prefs: UserPreferences): LockConfig {
   const method = prefs.lockEnabled ? rawMethod : "none";
   const resolvedHash =
     method === "pattern" ? (prefs.patternHash ?? prefs.lockHash) : prefs.lockHash;
+  const fallbackType =
+    prefs.fallbackType ?? (prefs.fallbackPinHash ? "pin" : null);
 
   return {
     lockEnabled: prefs.lockEnabled && method !== "none",
+    biometricEnabled: prefs.biometricEnabled && method === "biometric",
     method,
     salt: prefs.lockSalt,
     hash: resolvedHash,
+    fallbackType,
     fallbackPinSalt: prefs.fallbackPinSalt,
     fallbackPinHash: prefs.fallbackPinHash,
     webAuthnCredentialId: prefs.webAuthnCredentialId,
@@ -219,6 +236,15 @@ function normalizePreferences(raw: Record<string, unknown> | undefined): UserPre
   const patternHash =
     typeof raw.patternHash === "string" ? raw.patternHash : effectiveType === "pattern" ? lockHash : null;
 
+  const fallbackPinHash =
+    typeof raw.fallbackPinHash === "string" ? raw.fallbackPinHash : null;
+  const fallbackType =
+    raw.fallbackType === "pin" || raw.fallbackType === "pattern"
+      ? raw.fallbackType
+      : fallbackPinHash
+        ? "pin"
+        : null;
+
   return {
     theme:
       raw.theme === "dark" || raw.theme === "light" || raw.theme === "system"
@@ -241,15 +267,19 @@ function normalizePreferences(raw: Record<string, unknown> | undefined): UserPre
         ? raw.schemaVersion
         : DEFAULT_SETTINGS.schemaVersion,
     lockEnabled,
+    biometricEnabled:
+      typeof raw.biometricEnabled === "boolean"
+        ? raw.biometricEnabled && effectiveType === "biometric"
+        : effectiveType === "biometric",
     lockType: effectiveType,
     securityType: effectiveType,
     lockSalt: typeof raw.lockSalt === "string" ? raw.lockSalt : null,
     lockHash,
     patternHash,
+    fallbackType,
     fallbackPinSalt:
       typeof raw.fallbackPinSalt === "string" ? raw.fallbackPinSalt : null,
-    fallbackPinHash:
-      typeof raw.fallbackPinHash === "string" ? raw.fallbackPinHash : null,
+    fallbackPinHash,
     webAuthnCredentialId:
       typeof raw.webAuthnCredentialId === "string" ? raw.webAuthnCredentialId : null,
     idleTimeoutMs:
@@ -404,73 +434,123 @@ export async function saveBackupEmail(
   nextBackupEmailRaw: string,
   previousBackupEmail: string | null
 ): Promise<string> {
-  const check = validateBackupEmail(nextBackupEmailRaw, primaryEmail);
+  const activeUser = auth?.currentUser;
+  if (!activeUser) {
+    throw new Error("Please sign in again before adding a backup email.");
+  }
+
+  const effectivePrimaryEmail = activeUser.email ?? primaryEmail;
+  const check = validateBackupEmail(nextBackupEmailRaw, effectivePrimaryEmail);
   if (!check.valid) {
     throw new Error(check.error ?? "Invalid backup email.");
   }
 
   const nextEmail = check.value;
-  const firestore = requireDb();
+  const uid = activeUser.uid;
+  const normalizedPrimary = effectivePrimaryEmail ? normalizeEmail(effectivePrimaryEmail) : "";
+  const userPath = `users/${uid}`;
+  const backupIndexPath = `backupEmails/${nextEmail}`;
 
-  // Prevent overwriting a backup email already claimed by a different account
-  const targetSnap = await getDoc(backupEmailDocRef(nextEmail));
-  if (targetSnap.exists()) {
-    const existing = targetSnap.data() as Partial<BackupEmailMapping>;
-    if (existing.primaryUid && existing.primaryUid !== primaryUid) {
-      throw new Error("This email is already registered as a backup for another account.");
+  try {
+    await setDoc(
+      userProfileDocRef(uid),
+      {
+        ...(normalizedPrimary ? { primaryEmail: normalizedPrimary } : {}),
+        backupEmail: nextEmail,
+        backupEmails: [nextEmail],
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "unknown";
+    console.error(`[Zenith] Backup email save failed at path "${userPath}" (${code}):`, err);
+    if (code === "permission-denied") {
+      throw new Error(
+        "Missing or insufficient permissions while saving your profile. Please verify Firestore Security Rules are published."
+      );
     }
+    throw err;
   }
 
-  const batch = writeBatch(firestore);
-  const now = Date.now();
+  try {
+    if (previousBackupEmail && normalizeEmail(previousBackupEmail) !== nextEmail) {
+      await deleteDoc(backupEmailDocRef(normalizeEmail(previousBackupEmail)));
+    }
 
-  if (previousBackupEmail && normalizeEmail(previousBackupEmail) !== nextEmail) {
-    batch.delete(backupEmailDocRef(normalizeEmail(previousBackupEmail)));
-  }
-
-  batch.set(
-    userProfileDocRef(primaryUid),
-    {
-      ...(primaryEmail ? { primaryEmail: normalizeEmail(primaryEmail) } : {}),
+    await setDoc(backupEmailDocRef(nextEmail), {
+      primaryUid: uid,
+      primaryEmail: normalizedPrimary,
       backupEmail: nextEmail,
-      updatedAt: now,
-    },
-    { merge: true }
-  );
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "unknown";
+    console.error(`[Zenith] Backup email lookup write failed at path "${backupIndexPath}" (${code}):`, err);
+    if (code === "permission-denied") {
+      throw new Error(
+        "Missing or insufficient permissions on backupEmails lookup. Please publish the updated firestore.rules in Firebase Console."
+      );
+    }
+    throw err;
+  }
 
-  batch.set(backupEmailDocRef(nextEmail), {
-    backupEmail: nextEmail,
-    primaryUid,
-    primaryEmail: primaryEmail ? normalizeEmail(primaryEmail) : "",
-    updatedAt: now,
-  });
-
-  await batch.commit();
   return nextEmail;
 }
 
 export async function removeBackupEmail(
-  primaryUid: string,
+  _primaryUid: string,
   currentBackupEmail: string | null
 ): Promise<void> {
-  const firestore = requireDb();
-  const batch = writeBatch(firestore);
-  const now = Date.now();
-
-  if (currentBackupEmail) {
-    batch.delete(backupEmailDocRef(normalizeEmail(currentBackupEmail)));
+  const activeUser = auth?.currentUser;
+  if (!activeUser) {
+    throw new Error("Please sign in again before removing a backup email.");
   }
 
-  batch.set(
-    userProfileDocRef(primaryUid),
-    {
-      backupEmail: null,
-      updatedAt: now,
-    },
-    { merge: true }
-  );
+  const uid = activeUser.uid;
+  const userPath = `users/${uid}`;
 
-  await batch.commit();
+  try {
+    await setDoc(
+      userProfileDocRef(uid),
+      {
+        backupEmail: null,
+        backupEmails: [],
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? "unknown";
+    console.error(`[Zenith] Backup email removal failed at path "${userPath}" (${code}):`, err);
+    if (code === "permission-denied") {
+      throw new Error(
+        "Missing or insufficient permissions while updating your profile."
+      );
+    }
+    throw err;
+  }
+
+  if (currentBackupEmail) {
+    const oldEmail = normalizeEmail(currentBackupEmail);
+    const backupIndexPath = `backupEmails/${oldEmail}`;
+    try {
+      await deleteDoc(backupEmailDocRef(oldEmail));
+    } catch (err) {
+      const code = (err as { code?: string })?.code ?? "unknown";
+      console.error(
+        `[Zenith] Backup email lookup delete failed at path "${backupIndexPath}" (${code}):`,
+        err
+      );
+      if (code === "permission-denied") {
+        throw new Error(
+          "Missing or insufficient permissions while removing the backup email lookup."
+        );
+      }
+      throw err;
+    }
+  }
 }
 
 // ---------- Preferences & Lock Writes ----------
@@ -492,12 +572,17 @@ export async function saveLockConfig(
     firestorePatch.lockType = patch.method;
     firestorePatch.securityType = patch.method;
     firestorePatch.lockEnabled = patch.method !== "none";
+    firestorePatch.biometricEnabled = patch.method === "biometric";
+  }
+  if (patch.biometricEnabled !== undefined) {
+    firestorePatch.biometricEnabled = patch.biometricEnabled;
   }
   if (patch.lockEnabled !== undefined) {
     firestorePatch.lockEnabled = patch.lockEnabled;
     if (!patch.lockEnabled) {
       firestorePatch.lockType = "none";
       firestorePatch.securityType = "none";
+      firestorePatch.biometricEnabled = false;
     }
   }
   if (patch.salt !== undefined) firestorePatch.lockSalt = patch.salt;
@@ -508,6 +593,9 @@ export async function saveLockConfig(
     } else if (patch.method) {
       firestorePatch.patternHash = null;
     }
+  }
+  if (patch.fallbackType !== undefined) {
+    firestorePatch.fallbackType = patch.fallbackType;
   }
   if (patch.fallbackPinSalt !== undefined) {
     firestorePatch.fallbackPinSalt = patch.fallbackPinSalt;

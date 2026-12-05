@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import { getThirdPartyFaviconUrl } from "@/lib/icons";
 import type { AppRecord } from "@/types/zenith";
 
 interface AppTileIconProps {
-  app: Pick<AppRecord, "name" | "iconUrl">;
+  app: Pick<AppRecord, "name" | "iconUrl"> & { url?: string };
   allowThirdPartyFallback?: boolean;
 }
 
@@ -14,22 +15,29 @@ export function AppTileIcon({
 }: AppTileIconProps) {
   const [imageFailed, setImageFailed] = useState(false);
 
+  const fallbackFavicon =
+    !app.iconUrl && allowThirdPartyFallback && app.url
+      ? getThirdPartyFaviconUrl(app.url)
+      : null;
+
+  const effectiveSrc = app.iconUrl ?? fallbackFavicon;
+
   useEffect(() => {
     setImageFailed(false);
-  }, [app.iconUrl]);
+  }, [effectiveSrc]);
 
   const isThirdParty =
-    app.iconUrl?.startsWith("https://www.google.com/s2/favicons") ?? false;
+    effectiveSrc?.startsWith("https://www.google.com/s2/favicons") ?? false;
   const canRenderUrl =
-    Boolean(app.iconUrl) &&
+    Boolean(effectiveSrc) &&
     !imageFailed &&
     (!isThirdParty || allowThirdPartyFallback);
 
-  if (canRenderUrl && app.iconUrl) {
+  if (canRenderUrl && effectiveSrc) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
-        src={app.iconUrl}
+        src={effectiveSrc}
         alt=""
         aria-hidden="true"
         draggable={false}

@@ -35,9 +35,11 @@ export interface ZenithSettings {
 
 export interface LockConfig {
   lockEnabled: boolean;
+  biometricEnabled: boolean;
   method: LockMethod;
   salt: string | null;
   hash: string | null;
+  fallbackType: "pin" | "pattern" | null;
   fallbackPinSalt: string | null;
   fallbackPinHash: string | null;
   webAuthnCredentialId: string | null;
@@ -48,11 +50,13 @@ export interface LockConfig {
 
 export interface UserPreferences extends ZenithSettings {
   lockEnabled: boolean;
+  biometricEnabled: boolean;
   lockType: LockMethod;
   securityType: LockMethod;
   lockSalt: string | null;
   lockHash: string | null;
   patternHash: string | null;
+  fallbackType: "pin" | "pattern" | null;
   fallbackPinSalt: string | null;
   fallbackPinHash: string | null;
   webAuthnCredentialId: string | null;

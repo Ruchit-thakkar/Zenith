@@ -50,7 +50,20 @@ export function BackupEmailSection() {
         setSuccess("Backup email removed.");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update backup email.");
+      const code = (err as { code?: string })?.code;
+      const targetPath =
+        action.type === "save"
+          ? `users/${user?.uid ?? "unknown"} & backupEmails/${action.email}`
+          : `users/${user?.uid ?? "unknown"}`;
+      console.error(
+        `[Zenith] BackupEmailSection error (code=${code ?? "none"}, path=${targetPath}):`,
+        err
+      );
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to update backup email. Please try again."
+      );
     } finally {
       setBusy(false);
       setPendingAction(null);

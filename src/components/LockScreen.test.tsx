@@ -156,4 +156,58 @@ describe("LockScreen & AppShell privacy gate", () => {
       expect(screen.getByText("Unlocked Content")).toBeInTheDocument();
     });
   });
+
+  it("falls back to PIN keypad when WebAuthn throws NotReadableError", async () => {
+    const { salt, hash } = await hashSecret("9012");
+    mockState.setInitialPrefs({
+      ...DEFAULT_USER_PREFERENCES,
+      lockEnabled: true,
+      biometricEnabled: true,
+      lockType: "biometric",
+      securityType: "biometric",
+      fallbackType: "pin",
+      fallbackPinSalt: salt,
+      fallbackPinHash: hash,
+      webAuthnCredentialId: "AQIDBA",
+      failedAttempts: 0,
+      lockedUntil: null,
+    });
+
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: {
+        get: vi
+          .fn()
+          .mockRejectedValue(
+            new DOMException("Credential manager error", "NotReadableError")
+          ),
+      },
+    });
+
+    render(
+      <ZenithProvider>
+        <AppShell>
+          <div>Biometric Fallback Unlocked</div>
+        </AppShell>
+      </ZenithProvider>
+    );
+
+    const bioBtn = await screen.findByRole("button", {
+      name: /Unlock with biometrics/i,
+    });
+    fireEvent.click(bioBtn);
+
+    expect(
+      await screen.findByText(/Device fingerprint prompt was blocked or unavailable/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("Enter your 4-digit PIN")).toBeInTheDocument();
+
+    for (const digit of ["9", "0", "1", "2"]) {
+      fireEvent.click(screen.getByRole("button", { name: digit }));
+    }
+
+    await waitFor(() => {
+      expect(screen.getByText("Biometric Fallback Unlocked")).toBeInTheDocument();
+    });
+  });
 });

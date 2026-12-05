@@ -5,6 +5,12 @@ const HASH_BITS = 256;
 export const MAX_FAILED_ATTEMPTS = 5;
 export const LOCKOUT_DURATION_MS = 30_000;
 
+export const BIOMETRIC_UNSUPPORTED_MESSAGE =
+  "No device fingerprint/biometric lock detected on this device. Please use PIN or Pattern lock.";
+
+export const BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE =
+  "Device fingerprint prompt was blocked or unavailable in this browser window. Unlock with your PIN/Pattern instead.";
+
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i++) {
@@ -14,7 +20,6 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 function base64ToBytes(input: string): Uint8Array {
-  // Accept both Base64URL and standard Base64
   const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
   const padLength = (4 - (normalized.length % 4)) % 4;
   const padded = normalized + "=".repeat(padLength);
@@ -129,9 +134,14 @@ export async function isBiometricSupported(): Promise<boolean> {
   }
 }
 
+/**
+ * Confirms device ownership using the OS's existing platform biometric
+ * (Android Fingerprint/Face or Windows Hello) with residentKey: "discouraged"
+ * and attestation: "none" to avoid OS credential manager NotReadableError.
+ */
 export async function registerBiometricCredential(userLabel = "zenith-user"): Promise<string> {
   if (typeof navigator === "undefined" || !navigator.credentials?.create) {
-    throw new Error("WebAuthn biometric registration is not supported in this browser.");
+    throw new Error(BIOMETRIC_UNSUPPORTED_MESSAGE);
   }
 
   const challenge = new Uint8Array(32);
@@ -158,8 +168,8 @@ export async function registerBiometricCredential(userLabel = "zenith-user"): Pr
         ],
         authenticatorSelection: {
           authenticatorAttachment: "platform",
+          residentKey: "discouraged",
           userVerification: "required",
-          residentKey: "preferred",
         },
         timeout: 60_000,
         attestation: "none",
@@ -167,50 +177,61 @@ export async function registerBiometricCredential(userLabel = "zenith-user"): Pr
     })) as PublicKeyCredential | null;
 
     if (!credential) {
-      throw new Error("Biometric setup was cancelled.");
+      throw new Error(BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE);
     }
 
     return bytesToBase64Url(new Uint8Array(credential.rawId));
-  } catch (err) {
-    if (err instanceof DOMException) {
-      if (err.name === "NotAllowedError") {
-        throw new Error("Biometric prompt was cancelled or timed out.");
-      }
-      if (err.name === "SecurityError") {
-        throw new Error("Biometrics require an HTTPS origin.");
-      }
-      if (err.name === "NotSupportedError") {
-        throw new Error("Platform biometrics are not supported on this device.");
-      }
-    }
-    throw err instanceof Error ? err : new Error("Biometric registration failed.");
+  } catch {
+    // Gracefully handle NotReadableError, NotAllowedError, SecurityError, etc.
+    throw new Error(BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE);
   }
 }
 
-export async function verifyBiometricCredential(credentialIdBase64Url: string): Promise<boolean> {
+export interface BiometricVerifyResult {
+  verified: boolean;
+  error?: string;
+}
+
+export async function verifyBiometricCredentialSafe(
+  credentialIdBase64Url: string
+): Promise<BiometricVerifyResult> {
   if (typeof navigator === "undefined" || !navigator.credentials?.get) {
-    return false;
+    return { verified: false, error: BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE };
   }
 
-  const challenge = new Uint8Array(32);
-  crypto.getRandomValues(challenge);
-  const credentialId = base64ToBytes(credentialIdBase64Url);
+  try {
+    const challenge = new Uint8Array(32);
+    crypto.getRandomValues(challenge);
+    const credentialId = base64ToBytes(credentialIdBase64Url);
 
-  const assertion = await navigator.credentials.get({
-    publicKey: {
-      challenge,
-      rpId: window.location.hostname,
-      allowCredentials: [
-        {
-          id: credentialId as BufferSource,
-          type: "public-key",
-          transports: ["internal"],
-        },
-      ],
-      userVerification: "required",
-      timeout: 60_000,
-    },
-  });
+    const assertion = await navigator.credentials.get({
+      publicKey: {
+        challenge,
+        rpId: window.location.hostname,
+        allowCredentials: [
+          {
+            id: credentialId as BufferSource,
+            type: "public-key",
+            transports: ["internal"],
+          },
+        ],
+        userVerification: "required",
+        timeout: 60_000,
+      },
+    });
 
-  return assertion !== null;
+    if (assertion !== null) {
+      return { verified: true };
+    }
+    return { verified: false, error: BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE };
+  } catch {
+    return { verified: false, error: BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE };
+  }
+}
+
+export async function verifyBiometricCredential(
+  credentialIdBase64Url: string
+): Promise<boolean> {
+  const res = await verifyBiometricCredentialSafe(credentialIdBase64Url);
+  return res.verified;
 }

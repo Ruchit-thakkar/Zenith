@@ -8,6 +8,7 @@ import {
   extractLockConfigFromPrefs,
   extractSettingsFromPrefs,
   getCachedLockConfig,
+  saveBackupEmail,
   setCachedLockConfig,
 } from "@/lib/storage";
 import type { AppRecord, UserPreferences } from "@/types/zenith";
@@ -80,5 +81,11 @@ describe("Firestore storage & security cache helpers", () => {
     expect(payload.version).toBe(1);
     expect(payload.apps).toHaveLength(1);
     expect(payload.apps[0].orderIndex).toBe(0);
+  });
+
+  it("requires an active Firebase Auth user before saving a backup email", async () => {
+    await expect(
+      saveBackupEmail("uid-1", "primary@zenith.app", "backup@zenith.app", null)
+    ).rejects.toThrow("Please sign in again before adding a backup email.");
   });
 });

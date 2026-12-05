@@ -37,4 +37,24 @@ describe("AppTileIcon", () => {
     fireEvent.error(img!);
     expect(screen.getByText("L")).toBeInTheDocument();
   });
+
+  it("uses extracted base origin favicon when iconUrl is null and deep-link url is given", () => {
+    const { container } = render(
+      <AppTileIcon
+        app={{
+          name: "Dashboard",
+          url: "https://example.com/app/dashboard",
+          iconUrl: null,
+        }}
+        allowThirdPartyFallback
+      />
+    );
+
+    const img = container.querySelector("img");
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute("src")).toBe(
+      "https://www.google.com/s2/favicons?domain_url=https%3A%2F%2Fexample.com&sz=128"
+    );
+    expect(img?.className).toContain("object-cover");
+  });
 });

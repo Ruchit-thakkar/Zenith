@@ -45,10 +45,12 @@ service cloud.firestore {
     }
 
     match /backupEmails/{emailId} {
-      allow read: if isSignedIn() && (
+      allow get: if isSignedIn() && (
         normalizedTokenEmail() == emailId
-        || (resource != null && resource.data.primaryUid == request.auth.uid)
+        || resource == null
+        || resource.data.primaryUid == request.auth.uid
       );
+      allow list: if false;
 
       allow create: if isSignedIn()
         && request.resource.data.primaryUid == request.auth.uid

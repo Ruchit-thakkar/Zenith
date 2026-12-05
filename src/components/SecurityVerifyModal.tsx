@@ -7,11 +7,12 @@ import { PinKeypad } from "@/components/PinKeypad";
 import { useZenith } from "@/components/ZenithProvider";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
 import {
+  BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE,
   LOCKOUT_DURATION_MS,
   MAX_FAILED_ATTEMPTS,
   isValidPattern,
   serializePattern,
-  verifyBiometricCredential,
+  verifyBiometricCredentialSafe,
   verifySecret,
 } from "@/lib/crypto";
 
@@ -36,17 +37,18 @@ export function SecurityVerifyModal({
   const [pin, setPin] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
-  const [useFallbackPin, setUseFallbackPin] = useState(false);
+  const [showFallback, setShowFallback] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  const hasFallbackPin = Boolean(lockConfig.fallbackPinSalt && lockConfig.fallbackPinHash);
+  const hasFallback = Boolean(lockConfig.fallbackPinSalt && lockConfig.fallbackPinHash);
+  const fallbackKind = lockConfig.fallbackType ?? (hasFallback ? "pin" : null);
 
   useEffect(() => {
     if (!open) {
       setPin("");
       setError(null);
       setVerifying(false);
-      setUseFallbackPin(false);
+      setShowFallback(false);
       return;
     }
 
@@ -133,16 +135,20 @@ export function SecurityVerifyModal({
       setError("Connect at least 4 nodes.");
       return;
     }
-    if (!lockConfig.salt || !lockConfig.hash) return;
+    const salt =
+      lockConfig.method === "biometric"
+        ? lockConfig.fallbackPinSalt
+        : lockConfig.salt;
+    const hash =
+      lockConfig.method === "biometric"
+        ? lockConfig.fallbackPinHash
+        : lockConfig.hash;
+    if (!salt || !hash) return;
 
     setVerifying(true);
     setError(null);
     try {
-      const ok = await verifySecret(
-        serializePattern(nodes),
-        lockConfig.salt,
-        lockConfig.hash
-      );
+      const ok = await verifySecret(serializePattern(nodes), salt, hash);
       if (ok) {
         void updateLockConfig({ failedAttempts: 0, lockedUntil: null });
         await onVerified();
@@ -159,14 +165,15 @@ export function SecurityVerifyModal({
     setVerifying(true);
     setError(null);
     try {
-      const ok = await verifyBiometricCredential(lockConfig.webAuthnCredentialId);
-      if (ok) {
+      const result = await verifyBiometricCredentialSafe(lockConfig.webAuthnCredentialId);
+      if (result.verified) {
         await onVerified();
       } else {
-        setError("Biometric verification failed.");
+        setError(result.error ?? BIOMETRIC_UNAVAILABLE_FALLBACK_MESSAGE);
+        if (hasFallback) {
+          setShowFallback(true);
+        }
       }
-    } catch {
-      setError("Biometric prompt was cancelled or failed.");
     } finally {
       setVerifying(false);
     }
@@ -174,7 +181,17 @@ export function SecurityVerifyModal({
 
   const showPinPad =
     lockConfig.method === "pin" ||
-    (lockConfig.method === "biometric" && useFallbackPin && hasFallbackPin);
+    (lockConfig.method === "biometric" &&
+      showFallback &&
+      hasFallback &&
+      fallbackKind === "pin");
+
+  const showPatternGrid =
+    lockConfig.method === "pattern" ||
+    (lockConfig.method === "biometric" &&
+      showFallback &&
+      hasFallback &&
+      fallbackKind === "pattern");
 
   const maxModalHeight = viewportHeight ? `${Math.max(280, viewportHeight - 24)}px` : "90dvh";
 
@@ -221,7 +238,7 @@ export function SecurityVerifyModal({
             />
           )}
 
-          {lockConfig.method === "pattern" && (
+          {showPatternGrid && (
             <PatternGrid
               disabled={isLockedOut || verifying}
               label="Draw pattern to confirm"
@@ -229,7 +246,7 @@ export function SecurityVerifyModal({
             />
           )}
 
-          {lockConfig.method === "biometric" && !useFallbackPin && (
+          {lockConfig.method === "biometric" && !showFallback && (
             <button
               type="button"
               disabled={verifying}
@@ -241,19 +258,21 @@ export function SecurityVerifyModal({
             </button>
           )}
 
-          {lockConfig.method === "biometric" && hasFallbackPin && (
+          {lockConfig.method === "biometric" && hasFallback && (
             <button
               type="button"
               onClick={() => {
                 setPin("");
                 setError(null);
-                setUseFallbackPin((prev) => !prev);
+                setShowFallback((prev) => !prev);
               }}
               className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--accent-label)] hover:underline"
             >
               <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
               <span>
-                {useFallbackPin ? "Use biometrics instead" : "Use fallback PIN"}
+                {showFallback
+                  ? "Use biometrics instead"
+                  : `Use fallback ${fallbackKind === "pattern" ? "pattern" : "PIN"}`}
               </span>
             </button>
           )}

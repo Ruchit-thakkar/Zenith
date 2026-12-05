@@ -6,13 +6,14 @@ import { PatternGrid } from "@/components/PatternGrid";
 import { PinKeypad } from "@/components/PinKeypad";
 import { useZenith } from "@/components/ZenithProvider";
 import {
+  BIOMETRIC_UNSUPPORTED_MESSAGE,
   hashSecret,
   isBiometricSupported,
   isValidPattern,
   isValidPin,
   registerBiometricCredential,
   serializePattern,
-  verifyBiometricCredential,
+  verifyBiometricCredentialSafe,
   verifySecret,
 } from "@/lib/crypto";
 import type { LockMethod } from "@/types/zenith";
@@ -79,9 +80,11 @@ export function SecuritySettingsSection() {
       try {
         await updateLockConfig({
           lockEnabled: false,
+          biometricEnabled: false,
           method: "none",
           salt: null,
           hash: null,
+          fallbackType: null,
           fallbackPinSalt: null,
           fallbackPinHash: null,
           webAuthnCredentialId: null,
@@ -113,26 +116,34 @@ export function SecuritySettingsSection() {
 
     if (action === "setup-biometric") {
       if (biometricAvailable === false) {
-        setFlowError(
-          "Platform biometrics (Fingerprint / Face ID / Windows Hello) are not supported on this browser or device."
-        );
+        setFlowError(BIOMETRIC_UNSUPPORTED_MESSAGE);
         return;
       }
 
       setBusy(true);
       try {
         const credId = await registerBiometricCredential(user?.email ?? "zenith-user");
-        // Preserve any existing PIN as a fallback recovery method
+        // Preserve existing PIN or Pattern as fallback recovery method
+        const fallbackType =
+          lockConfig.method === "pin" || lockConfig.method === "pattern"
+            ? lockConfig.method
+            : lockConfig.fallbackType;
         const fallbackSalt =
-          lockConfig.method === "pin" ? lockConfig.salt : lockConfig.fallbackPinSalt;
+          lockConfig.method === "pin" || lockConfig.method === "pattern"
+            ? lockConfig.salt
+            : lockConfig.fallbackPinSalt;
         const fallbackHash =
-          lockConfig.method === "pin" ? lockConfig.hash : lockConfig.fallbackPinHash;
+          lockConfig.method === "pin" || lockConfig.method === "pattern"
+            ? lockConfig.hash
+            : lockConfig.fallbackPinHash;
 
         await updateLockConfig({
           lockEnabled: true,
+          biometricEnabled: true,
           method: "biometric",
           salt: null,
           hash: null,
+          fallbackType,
           fallbackPinSalt: fallbackSalt,
           fallbackPinHash: fallbackHash,
           webAuthnCredentialId: credId,
@@ -140,10 +151,11 @@ export function SecuritySettingsSection() {
           lockedUntil: null,
         });
         setFlow({ type: "idle" });
-        setFlowSuccess("Biometric unlock enabled.");
+        setFlowSuccess("Device fingerprint / biometric lock enabled.");
       } catch (err) {
+        setFlow({ type: "idle" });
         setFlowError(
-          err instanceof Error ? err.message : "Failed to register biometric credential."
+          err instanceof Error ? err.message : BIOMETRIC_UNSUPPORTED_MESSAGE
         );
       } finally {
         setBusy(false);
@@ -193,15 +205,17 @@ export function SecuritySettingsSection() {
   };
 
   const handleVerifyCurrentPattern = async (nodes: number[]) => {
-    if (flow.type !== "verify-current" || !lockConfig.salt || !lockConfig.hash) return;
+    if (flow.type !== "verify-current") return;
+    const salt =
+      lockConfig.method === "pattern" ? lockConfig.salt : lockConfig.fallbackPinSalt;
+    const hash =
+      lockConfig.method === "pattern" ? lockConfig.hash : lockConfig.fallbackPinHash;
+    if (!salt || !hash) return;
+
     setBusy(true);
     setFlowError(null);
     try {
-      const ok = await verifySecret(
-        serializePattern(nodes),
-        lockConfig.salt,
-        lockConfig.hash
-      );
+      const ok = await verifySecret(serializePattern(nodes), salt, hash);
       if (!ok) {
         setFlowError("Current pattern is incorrect.");
         return;
@@ -217,14 +231,12 @@ export function SecuritySettingsSection() {
     setBusy(true);
     setFlowError(null);
     try {
-      const ok = await verifyBiometricCredential(lockConfig.webAuthnCredentialId);
-      if (!ok) {
-        setFlowError("Biometric verification failed.");
+      const result = await verifyBiometricCredentialSafe(lockConfig.webAuthnCredentialId);
+      if (!result.verified) {
+        setFlowError(result.error ?? "Biometric verification failed.");
         return;
       }
       await runTargetAction(flow.targetAction);
-    } catch {
-      setFlowError("Biometric prompt was cancelled or failed.");
     } finally {
       setBusy(false);
     }
@@ -257,6 +269,7 @@ export function SecuritySettingsSection() {
       const { salt, hash } = await hashSecret(pin);
       if (flow.isFallback) {
         await updateLockConfig({
+          fallbackType: "pin",
           fallbackPinSalt: salt,
           fallbackPinHash: hash,
         });
@@ -266,9 +279,11 @@ export function SecuritySettingsSection() {
       } else {
         await updateLockConfig({
           lockEnabled: true,
+          biometricEnabled: false,
           method: "pin",
           salt,
           hash,
+          fallbackType: "pin",
           fallbackPinSalt: salt,
           fallbackPinHash: hash,
           webAuthnCredentialId: null,
@@ -310,9 +325,13 @@ export function SecuritySettingsSection() {
       const { salt, hash } = await hashSecret(serializePattern(nodes));
       await updateLockConfig({
         lockEnabled: true,
+        biometricEnabled: false,
         method: "pattern",
         salt,
         hash,
+        fallbackType: "pattern",
+        fallbackPinSalt: salt,
+        fallbackPinHash: hash,
         webAuthnCredentialId: null,
         failedAttempts: 0,
         lockedUntil: null,
@@ -330,10 +349,11 @@ export function SecuritySettingsSection() {
     none: "Off",
     pin: "4-digit PIN",
     pattern: "Pattern lock",
-    biometric: "Biometric unlock",
+    biometric: "Device fingerprint / biometrics",
   };
 
-  const hasFallbackPin = Boolean(lockConfig.fallbackPinSalt && lockConfig.fallbackPinHash);
+  const hasFallback = Boolean(lockConfig.fallbackPinSalt && lockConfig.fallbackPinHash);
+  const fallbackKind = lockConfig.fallbackType ?? (hasFallback ? "pin" : null);
 
   return (
     <section
@@ -375,8 +395,8 @@ export function SecuritySettingsSection() {
         </div>
         <p>
           App Lock is a UI gate synced to your Zenith account so your lock preference
-          follows you across devices. It keeps casual viewers out of an open session,
-          and does not encrypt your Firestore documents client-side.
+          follows you across devices. Biometric lock uses your device&apos;s existing OS
+          fingerprint or face unlock directly.
         </p>
         <p>
           A 4-digit PIN has only 10,000 combinations, so the 30-second lockout after
@@ -407,19 +427,21 @@ export function SecuritySettingsSection() {
           </span>
         </button>
 
-        <button
-          type="button"
-          disabled={busy || biometricAvailable === false}
-          onClick={() => beginAction("setup-biometric")}
-          className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-[14px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-45"
-        >
-          <Fingerprint className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-          <span>
-            {lockConfig.method === "biometric"
-              ? "Re-register biometrics"
-              : "Enable biometrics"}
-          </span>
-        </button>
+        {biometricAvailable !== false && (
+          <button
+            type="button"
+            disabled={busy || biometricAvailable === null}
+            onClick={() => beginAction("setup-biometric")}
+            className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-[14px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)] disabled:opacity-45"
+          >
+            <Fingerprint className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
+            <span>
+              {lockConfig.method === "biometric"
+                ? "Re-verify device fingerprint"
+                : "Enable device fingerprint"}
+            </span>
+          </button>
+        )}
 
         {lockConfig.method === "biometric" && (
           <button
@@ -428,7 +450,7 @@ export function SecuritySettingsSection() {
             className="inline-flex items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3.5 py-2 text-[14px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent)]"
           >
             <KeyRound className="h-4 w-4 text-[var(--text-secondary)]" aria-hidden="true" />
-            <span>{hasFallbackPin ? "Change fallback PIN" : "Set fallback PIN"}</span>
+            <span>{hasFallback ? "Change fallback PIN" : "Set fallback PIN"}</span>
           </button>
         )}
 
@@ -444,16 +466,15 @@ export function SecuritySettingsSection() {
       </div>
 
       {biometricAvailable === false && (
-        <p className="text-[12px] text-[var(--text-secondary)]">
-          Platform biometrics (Fingerprint / Face ID / Windows Hello) are not supported on
-          this browser or device.
+        <p className="text-[12px] text-[var(--text-secondary)]" role="status">
+          {BIOMETRIC_UNSUPPORTED_MESSAGE}
         </p>
       )}
 
       {lockConfig.method === "biometric" && (
         <p className="text-[12px] text-[var(--text-secondary)]">
-          {hasFallbackPin
-            ? "Fallback recovery PIN is configured if biometric verification fails."
+          {hasFallback
+            ? `Fallback recovery ${fallbackKind === "pattern" ? "pattern" : "PIN"} is configured if device biometrics are unavailable.`
             : "Tip: Set a fallback PIN so you can still unlock if biometrics are unavailable."}
         </p>
       )}
@@ -536,9 +557,9 @@ export function SecuritySettingsSection() {
                 className="inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-[14px] font-semibold text-[var(--accent-text)]"
               >
                 <Fingerprint className="h-4 w-4" aria-hidden="true" />
-                <span>{busy ? "Verifying..." : "Verify with biometrics"}</span>
+                <span>{busy ? "Verifying..." : "Verify with device fingerprint"}</span>
               </button>
-              {hasFallbackPin && (
+              {hasFallback && fallbackKind === "pin" && (
                 <div className="w-full pt-2 border-t border-[var(--border)] flex flex-col items-center gap-2">
                   <span className="text-[12px] text-[var(--text-secondary)]">
                     Or verify with fallback PIN
@@ -548,6 +569,18 @@ export function SecuritySettingsSection() {
                     disabled={busy}
                     onChange={setPinDraft}
                     onComplete={handleVerifyCurrentPin}
+                  />
+                </div>
+              )}
+              {hasFallback && fallbackKind === "pattern" && (
+                <div className="w-full pt-2 border-t border-[var(--border)] flex flex-col items-center gap-2">
+                  <span className="text-[12px] text-[var(--text-secondary)]">
+                    Or verify with fallback pattern
+                  </span>
+                  <PatternGrid
+                    disabled={busy}
+                    label="Draw fallback unlock pattern"
+                    onComplete={handleVerifyCurrentPattern}
                   />
                 </div>
               )}
